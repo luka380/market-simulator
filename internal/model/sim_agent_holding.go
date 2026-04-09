@@ -1,0 +1,13 @@
+package model
+
+import "github.com/shopspring/decimal"
+
+type SimAgentHolding struct {
+	ID          uint64          `gorm:"primaryKey;autoIncrement" json:"id"`
+	AgentID     uint64          `gorm:"not null;index" json:"agent_id"`
+	Agent       SimAgent        `gorm:"foreignKey:AgentID" json:"-"`
+	ListingID   uint64          `gorm:"not null;index" json:"listing_id"`
+	Listing     Listing         `gorm:"foreignKey:ListingID" json:"-"`
+	Quantity    int64           `gorm:"not null" json:"quantity"`
+	AvgBuyPrice decimal.Decimal `gorm:"type:numeric(18,8);not null" json:"avg_buy_price"`
+}

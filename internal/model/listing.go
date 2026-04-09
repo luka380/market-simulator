@@ -1,0 +1,31 @@
+package model
+
+import (
+	"time"
+
+	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
+)
+
+type Listing struct {
+	ID           uint64          `gorm:"primaryKey;autoIncrement" json:"id"`
+	SecurityID   uint64          `gorm:"not null;uniqueIndex:idx_listings_security_unique" json:"security_id"`
+	SecurityType string          `gorm:"type:varchar(10);not null;uniqueIndex:idx_listings_security_unique" json:"security_type"`
+	ExchangeID   uint64          `gorm:"not null;uniqueIndex:idx_listings_security_unique;index" json:"exchange_id"`
+	Exchange     StockExchange   `gorm:"foreignKey:ExchangeID" json:"-"`
+	Price        decimal.Decimal `gorm:"type:numeric(18,8);not null;default:0" json:"price"`
+	High         decimal.Decimal `gorm:"type:numeric(18,8);not null;default:0" json:"high"`
+	Low          decimal.Decimal `gorm:"type:numeric(18,8);not null;default:0" json:"low"`
+	Change       decimal.Decimal `gorm:"type:numeric(18,8);not null;default:0" json:"change"`
+	Volume       int64           `gorm:"not null;default:0" json:"volume"`
+	LastRefresh  time.Time       `json:"last_refresh"`
+	Version      int64           `gorm:"not null;default:1" json:"version"`
+	CreatedAt    time.Time       `json:"created_at"`
+	UpdatedAt    time.Time       `json:"updated_at"`
+}
+
+func (l *Listing) BeforeUpdate(tx *gorm.DB) error {
+	tx.Statement.Where("version = ?", l.Version)
+	l.Version++
+	return nil
+}

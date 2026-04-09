@@ -105,6 +105,14 @@ func main() {
 		log.Printf("seeded %d listings", listingCount)
 	}
 
+	// Seed agents
+	agentCount, err := seed.SeedAgents(db, cfg.SeedAgentCount)
+	if err != nil {
+		log.Printf("WARNING: agent seeding: %v", err)
+	} else {
+		log.Printf("seeded %d agents", agentCount)
+	}
+
 	// Repositories
 	exchangeRepo := repository.NewExchangeRepository(db)
 	stockRepo := repository.NewStockRepository(db)
@@ -120,6 +128,13 @@ func main() {
 
 	// Matching engine
 	engine := orderbook.NewEngine(db, obRepo, tradeRepo, listingRepo)
+
+	// Seed order books (must be after engine and agents)
+	if err := seed.SeedOrderBooks(db, engine); err != nil {
+		log.Printf("WARNING: order book seeding: %v", err)
+	} else {
+		log.Println("order book seeded")
+	}
 
 	// Services
 	exchangeSvc := service.NewExchangeService(exchangeRepo)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/market-simulator/internal/config"
 	"github.com/market-simulator/internal/model"
+	"github.com/market-simulator/internal/seed"
 )
 
 func main() {
@@ -52,8 +53,13 @@ func main() {
 	}
 	log.Println("database migrated")
 
-	// db will be used by seeders in subsequent tasks
-	_ = db
+	// Seed exchanges
+	count, err := seed.LoadExchangesFromCSV(db, "data/ISO10383_MIC.csv")
+	if err != nil {
+		log.Printf("WARNING: exchange seeding: %v", err)
+	} else {
+		log.Printf("seeded %d exchanges", count)
+	}
 
 	// Set up Gin router
 	r := gin.Default()

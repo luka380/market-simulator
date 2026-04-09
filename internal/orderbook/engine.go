@@ -36,6 +36,11 @@ func (e *Engine) getLock(listingID uint64) *sync.Mutex {
 	return val.(*sync.Mutex)
 }
 
+// GetLock returns the per-listing mutex for external callers (e.g., MarketService).
+func (e *Engine) GetLock(listingID uint64) *sync.Mutex {
+	return e.getLock(listingID)
+}
+
 // SubmitOrder inserts an order into the book and immediately attempts to match
 // it against opposing resting orders using price-time priority.
 //

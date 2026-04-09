@@ -15,16 +15,18 @@ import (
 )
 
 type SimulationLoop struct {
-	engine        *orderbook.Engine
-	db            *gorm.DB
-	agentRepo     *repository.AgentRepository
-	listingRepo   *repository.ListingRepository
-	obRepo        *repository.OrderBookRepository
-	bankOrderRepo *repository.BankOrderRepository
-	priceWriter   *PriceWriter
-	agents        map[string]Agent            // archetype → Agent implementation
-	tickInterval  time.Duration
-	priceTicks    map[uint64][]decimal.Decimal // listingID → last N prices
+	engine           *orderbook.Engine
+	db               *gorm.DB
+	agentRepo        *repository.AgentRepository
+	listingRepo      *repository.ListingRepository
+	obRepo           *repository.OrderBookRepository
+	bankOrderRepo    *repository.BankOrderRepository
+	dailyPriceRepo   *repository.ListingDailyPriceRepository
+	priceWriter      *PriceWriter
+	agents           map[string]Agent            // archetype → Agent implementation
+	tickInterval     time.Duration
+	priceTicks       map[uint64][]decimal.Decimal // listingID → last N prices
+	lastSnapshotDate time.Time
 }
 
 func NewSimulationLoop(
@@ -34,21 +36,23 @@ func NewSimulationLoop(
 	listingRepo *repository.ListingRepository,
 	obRepo *repository.OrderBookRepository,
 	bankOrderRepo *repository.BankOrderRepository,
+	dailyPriceRepo *repository.ListingDailyPriceRepository,
 	priceWriter *PriceWriter,
 	agents map[string]Agent,
 	tickInterval time.Duration,
 ) *SimulationLoop {
 	return &SimulationLoop{
-		engine:        engine,
-		db:            db,
-		agentRepo:     agentRepo,
-		listingRepo:   listingRepo,
-		obRepo:        obRepo,
-		bankOrderRepo: bankOrderRepo,
-		priceWriter:   priceWriter,
-		agents:        agents,
-		tickInterval:  tickInterval,
-		priceTicks:    make(map[uint64][]decimal.Decimal),
+		engine:         engine,
+		db:             db,
+		agentRepo:      agentRepo,
+		listingRepo:    listingRepo,
+		obRepo:         obRepo,
+		bankOrderRepo:  bankOrderRepo,
+		dailyPriceRepo: dailyPriceRepo,
+		priceWriter:    priceWriter,
+		agents:         agents,
+		tickInterval:   tickInterval,
+		priceTicks:     make(map[uint64][]decimal.Decimal),
 	}
 }
 
@@ -196,6 +200,40 @@ func (s *SimulationLoop) tick(ctx context.Context) {
 	if totalTrades > 0 {
 		log.Printf("tick: processed %d agents, %d trades", selectedCount, totalTrades)
 	}
+
+	// Check for daily snapshot
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	if s.lastSnapshotDate.Before(today) {
+		s.takeDailySnapshot(today)
+		s.lastSnapshotDate = today
+	}
+}
+
+func (s *SimulationLoop) takeDailySnapshot(date time.Time) {
+	listings, err := s.listingRepo.ListAll()
+	if err != nil {
+		log.Printf("WARN: daily snapshot: load listings: %v", err)
+		return
+	}
+
+	count := 0
+	for _, listing := range listings {
+		dp := &model.ListingDailyPrice{
+			ListingID: listing.ID,
+			Date:      date,
+			Open:      listing.Price, // simplified: use current as both open and close
+			High:      listing.High,
+			Low:       listing.Low,
+			Close:     listing.Price,
+			Volume:    listing.Volume,
+		}
+		if err := s.dailyPriceRepo.Create(dp); err != nil {
+			continue // skip duplicates
+		}
+		count++
+	}
+
+	log.Printf("daily snapshot: recorded %d listing prices for %s", count, date.Format("2006-01-02"))
 }
 
 // processAgentTrade updates agent cash and holdings after a trade

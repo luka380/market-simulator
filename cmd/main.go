@@ -61,6 +61,30 @@ func main() {
 		log.Printf("seeded %d exchanges", count)
 	}
 
+	// Seed stocks
+	stockCount, err := seed.SeedStocks(db, cfg.SeedStockCount)
+	if err != nil {
+		log.Printf("WARNING: stock seeding: %v", err)
+	} else {
+		log.Printf("seeded %d stocks", stockCount)
+	}
+
+	// Seed futures
+	futuresCount, err := seed.SeedFutures(db, cfg.SeedFuturesCount)
+	if err != nil {
+		log.Printf("WARNING: futures seeding: %v", err)
+	} else {
+		log.Printf("seeded %d futures contracts", futuresCount)
+	}
+
+	// Seed forex pairs
+	forexCount, err := seed.SeedForexPairs(db)
+	if err != nil {
+		log.Printf("WARNING: forex seeding: %v", err)
+	} else {
+		log.Printf("seeded %d forex pairs", forexCount)
+	}
+
 	// Set up Gin router
 	r := gin.Default()
 

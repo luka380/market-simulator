@@ -16,6 +16,7 @@ import (
 	"github.com/market-simulator/internal/handler"
 	"github.com/market-simulator/internal/middleware"
 	"github.com/market-simulator/internal/model"
+	"github.com/market-simulator/internal/orderbook"
 	"github.com/market-simulator/internal/repository"
 	"github.com/market-simulator/internal/seed"
 	"github.com/market-simulator/internal/service"
@@ -112,23 +113,33 @@ func main() {
 	optionRepo := repository.NewOptionRepository(db)
 	listingRepo := repository.NewListingRepository(db)
 	bankRepo := repository.NewBankRepository(db)
+	obRepo := repository.NewOrderBookRepository(db)
+	tradeRepo := repository.NewTradeRepository(db)
+	resRepo := repository.NewReservationRepository(db)
+	bankOrderRepo := repository.NewBankOrderRepository(db)
+
+	// Matching engine
+	engine := orderbook.NewEngine(db, obRepo, tradeRepo, listingRepo)
 
 	// Services
 	exchangeSvc := service.NewExchangeService(exchangeRepo)
 	securitySvc := service.NewSecurityService(stockRepo, futuresRepo, forexRepo, optionRepo, listingRepo)
 	listingSvc := service.NewListingService(listingRepo)
+	resTTL := time.Duration(cfg.ReservationTTLSeconds) * time.Second
+	marketSvc := service.NewMarketService(engine, db, obRepo, resRepo, bankOrderRepo, resTTL)
 
 	// Handlers
 	bankHandler := handler.NewBankHandler(bankRepo)
 	exchangeHandler := handler.NewExchangeHandler(exchangeSvc)
 	securityHandler := handler.NewSecurityHandler(securitySvc)
 	listingHandler := handler.NewListingHandler(listingSvc)
+	marketHandler := handler.NewMarketHandler(marketSvc)
 
 	// Auth middleware
 	authMW := middleware.APIKeyAuth(bankRepo)
 
 	// Set up router
-	r := handler.SetupRouter(bankHandler, exchangeHandler, securityHandler, listingHandler, authMW)
+	r := handler.SetupRouter(bankHandler, exchangeHandler, securityHandler, listingHandler, marketHandler, authMW)
 
 	// HTTP server
 	srv := &http.Server{

@@ -7,6 +7,7 @@ func SetupRouter(
 	exchangeHandler *ExchangeHandler,
 	securityHandler *SecurityHandler,
 	listingHandler *ListingHandler,
+	marketHandler *MarketHandler,
 	authMiddleware gin.HandlerFunc,
 ) *gin.Engine {
 	r := gin.Default()
@@ -40,6 +41,18 @@ func SetupRouter(
 			mkt.GET("/listings", listingHandler.List)
 			mkt.GET("/listings/:id", listingHandler.GetByID)
 			mkt.GET("/listings/:id/daily", listingHandler.GetDailyPrices)
+
+			// Trading (reserve/confirm/cancel)
+			mkt.POST("/reserve", marketHandler.Reserve)
+			mkt.POST("/reserve/:id/confirm", marketHandler.ConfirmReservation)
+			mkt.POST("/reserve/:id/cancel", marketHandler.CancelReservation)
+			mkt.GET("/reserve/:id", marketHandler.GetReservation)
+
+			// Order management
+			mkt.POST("/orders", marketHandler.PlaceOrder)
+			mkt.GET("/orders", marketHandler.ListOrders)
+			mkt.GET("/orders/:id", marketHandler.GetOrder)
+			mkt.DELETE("/orders/:id", marketHandler.CancelOrder)
 		}
 	}
 

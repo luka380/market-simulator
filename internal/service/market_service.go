@@ -15,11 +15,12 @@ import (
 )
 
 type MarketService struct {
-	engine  *orderbook.Engine
-	db      *gorm.DB
-	obRepo  *repository.OrderBookRepository
-	resRepo *repository.ReservationRepository
-	resTTL  time.Duration
+	engine        *orderbook.Engine
+	db            *gorm.DB
+	obRepo        *repository.OrderBookRepository
+	resRepo       *repository.ReservationRepository
+	bankOrderRepo *repository.BankOrderRepository
+	resTTL        time.Duration
 }
 
 func NewMarketService(
@@ -27,14 +28,16 @@ func NewMarketService(
 	db *gorm.DB,
 	obRepo *repository.OrderBookRepository,
 	resRepo *repository.ReservationRepository,
+	bankOrderRepo *repository.BankOrderRepository,
 	resTTL time.Duration,
 ) *MarketService {
 	return &MarketService{
-		engine:  engine,
-		db:      db,
-		obRepo:  obRepo,
-		resRepo: resRepo,
-		resTTL:  resTTL,
+		engine:        engine,
+		db:            db,
+		obRepo:        obRepo,
+		resRepo:       resRepo,
+		bankOrderRepo: bankOrderRepo,
+		resTTL:        resTTL,
 	}
 }
 
@@ -320,4 +323,242 @@ func (s *MarketService) GetReservation(bankID, reservationID uint64) (*model.Res
 		return nil, nil, err
 	}
 	return res, matches, nil
+}
+
+type PlaceOrderRequest struct {
+	ListingID  uint64           `json:"listing_id"`
+	Direction  string           `json:"direction"`
+	OrderType  string           `json:"order_type"`
+	Quantity   int64            `json:"quantity"`
+	LimitValue *decimal.Decimal `json:"limit_value"`
+	StopValue  *decimal.Decimal `json:"stop_value"`
+	AllOrNone  bool             `json:"all_or_none"`
+}
+
+type FillResult struct {
+	TradeID   uint64          `json:"trade_id"`
+	Price     decimal.Decimal `json:"price"`
+	Quantity  int64           `json:"quantity"`
+	TotalCost decimal.Decimal `json:"total_cost"`
+	FilledAt  time.Time       `json:"filled_at"`
+}
+
+type BankOrderResult struct {
+	OrderID           uint64           `json:"order_id"`
+	BankID            uint64           `json:"bank_id"`
+	ListingID         uint64           `json:"listing_id"`
+	Status            string           `json:"status"`
+	Direction         string           `json:"direction"`
+	OrderType         string           `json:"order_type"`
+	Quantity          int64            `json:"quantity"`
+	FilledQuantity    int64            `json:"filled_quantity"`
+	RemainingQuantity int64            `json:"remaining_quantity"`
+	LimitValue        *decimal.Decimal `json:"limit_value,omitempty"`
+	StopValue         *decimal.Decimal `json:"stop_value,omitempty"`
+	AllOrNone         bool             `json:"all_or_none"`
+	Fills             []FillResult     `json:"fills"`
+	TotalFilledCost   string           `json:"total_filled_cost"`
+	SecuritiesDelta   string           `json:"securities_delta"`
+	CostDelta         string           `json:"cost_delta"`
+	CreatedAt         time.Time        `json:"created_at"`
+	UpdatedAt         time.Time        `json:"updated_at"`
+}
+
+// PlaceOrder creates a BankOrder + OrderBookEntry, runs matching, records fills.
+func (s *MarketService) PlaceOrder(bankID uint64, req PlaceOrderRequest) (*BankOrderResult, error) {
+	// 1. Create BankOrder record
+	bankOrder := &model.BankOrder{
+		BankID:         bankID,
+		ListingID:      req.ListingID,
+		Direction:      req.Direction,
+		OrderType:      req.OrderType,
+		Quantity:       req.Quantity,
+		FilledQuantity: 0,
+		LimitValue:     req.LimitValue,
+		StopValue:      req.StopValue,
+		AllOrNone:      req.AllOrNone,
+		Status:         "active",
+	}
+	if err := s.bankOrderRepo.Create(bankOrder); err != nil {
+		return nil, err
+	}
+
+	// 2. Create OrderBookEntry with bank_order_id set
+	// Map direction: "buy" -> "bid", "sell" -> "ask"
+	direction := "bid"
+	if req.Direction == "sell" {
+		direction = "ask"
+	}
+	entry := &model.OrderBookEntry{
+		ListingID:         req.ListingID,
+		Direction:         direction,
+		OrderType:         req.OrderType,
+		Price:             req.LimitValue,
+		StopPrice:         req.StopValue,
+		Quantity:          req.Quantity,
+		RemainingQuantity: req.Quantity,
+		AllOrNone:         req.AllOrNone,
+		BankOrderID:       &bankOrder.ID,
+		Status:            "active",
+	}
+
+	// 3. Submit to matching engine
+	_, trades, err := s.engine.SubmitOrder(entry)
+	if err != nil {
+		return nil, err
+	}
+
+	// 4. For each trade: create BankOrderFill and update BankOrder
+	totalFilled := int64(0)
+	totalCost := decimal.Zero
+	var fills []FillResult
+
+	for _, trade := range trades {
+		fillQty := trade.Quantity
+		cost := trade.Price.Mul(decimal.NewFromInt(fillQty))
+		totalFilled += fillQty
+		totalCost = totalCost.Add(cost)
+
+		fill := &model.BankOrderFill{
+			BankOrderID: bankOrder.ID,
+			TradeID:     trade.ID,
+			Price:       trade.Price,
+			Quantity:    fillQty,
+			TotalCost:   cost,
+			FilledAt:    trade.ExecutedAt,
+		}
+		if err := s.bankOrderRepo.CreateFill(fill); err != nil {
+			return nil, err
+		}
+		fills = append(fills, FillResult{
+			TradeID:   trade.ID,
+			Price:     trade.Price,
+			Quantity:  fillQty,
+			TotalCost: cost,
+			FilledAt:  trade.ExecutedAt,
+		})
+
+		// Update listing price after each trade
+		_ = s.engine.UpdateListingPrice(trade.ListingID, trade.Price, trade.Quantity)
+	}
+
+	// 5. Update BankOrder status
+	bankOrder.FilledQuantity = totalFilled
+	if totalFilled >= req.Quantity {
+		bankOrder.Status = "filled"
+	} else if totalFilled > 0 {
+		bankOrder.Status = "partial"
+	}
+	_ = s.bankOrderRepo.Update(bankOrder)
+
+	return s.buildOrderResult(bankOrder, fills, totalCost), nil
+}
+
+// GetOrder returns a bank order with fills and computed deltas.
+func (s *MarketService) GetOrder(bankID, orderID uint64) (*BankOrderResult, error) {
+	order, dbFills, err := s.bankOrderRepo.GetByIDWithFills(orderID)
+	if err != nil {
+		return nil, err
+	}
+	if order.BankID != bankID {
+		return nil, errors.New("order does not belong to this bank")
+	}
+
+	totalCost := decimal.Zero
+	var fills []FillResult
+	for _, f := range dbFills {
+		totalCost = totalCost.Add(f.TotalCost)
+		fills = append(fills, FillResult{
+			TradeID:   f.TradeID,
+			Price:     f.Price,
+			Quantity:  f.Quantity,
+			TotalCost: f.TotalCost,
+			FilledAt:  f.FilledAt,
+		})
+	}
+
+	return s.buildOrderResult(order, fills, totalCost), nil
+}
+
+// CancelOrder cancels the unfilled portion of a bank order.
+func (s *MarketService) CancelOrder(bankID, orderID uint64) error {
+	order, err := s.bankOrderRepo.GetByID(orderID)
+	if err != nil {
+		return err
+	}
+	if order.BankID != bankID {
+		return errors.New("order does not belong to this bank")
+	}
+	if order.Status == "filled" || order.Status == "cancelled" {
+		return fmt.Errorf("order is already %s", order.Status)
+	}
+
+	// Cancel the corresponding order book entry
+	var entry model.OrderBookEntry
+	if err := s.db.Where("bank_order_id = ? AND status IN ('active')", orderID).First(&entry).Error; err == nil {
+		entry.Status = "cancelled"
+		s.db.Save(&entry)
+	}
+
+	order.Status = "cancelled"
+	return s.bankOrderRepo.Update(order)
+}
+
+// ListOrders returns bank orders with filters.
+func (s *MarketService) ListOrders(bankID uint64, filters repository.BankOrderFilters) ([]BankOrderResult, error) {
+	orders, err := s.bankOrderRepo.ListByBank(bankID, filters)
+	if err != nil {
+		return nil, err
+	}
+
+	var results []BankOrderResult
+	for _, order := range orders {
+		fills, _ := s.bankOrderRepo.GetFillsByOrder(order.ID)
+		totalCost := decimal.Zero
+		var fillResults []FillResult
+		for _, f := range fills {
+			totalCost = totalCost.Add(f.TotalCost)
+			fillResults = append(fillResults, FillResult{
+				TradeID:   f.TradeID,
+				Price:     f.Price,
+				Quantity:  f.Quantity,
+				TotalCost: f.TotalCost,
+				FilledAt:  f.FilledAt,
+			})
+		}
+		results = append(results, *s.buildOrderResult(&order, fillResults, totalCost))
+	}
+
+	return results, nil
+}
+
+// buildOrderResult constructs the result with computed deltas.
+func (s *MarketService) buildOrderResult(order *model.BankOrder, fills []FillResult, totalCost decimal.Decimal) *BankOrderResult {
+	securitiesDelta := fmt.Sprintf("+%d", order.FilledQuantity)
+	costDelta := fmt.Sprintf("-%s", totalCost.StringFixed(2))
+	if order.Direction == "sell" {
+		securitiesDelta = fmt.Sprintf("-%d", order.FilledQuantity)
+		costDelta = fmt.Sprintf("+%s", totalCost.StringFixed(2))
+	}
+
+	return &BankOrderResult{
+		OrderID:           order.ID,
+		BankID:            order.BankID,
+		ListingID:         order.ListingID,
+		Status:            order.Status,
+		Direction:         order.Direction,
+		OrderType:         order.OrderType,
+		Quantity:          order.Quantity,
+		FilledQuantity:    order.FilledQuantity,
+		RemainingQuantity: order.Quantity - order.FilledQuantity,
+		LimitValue:        order.LimitValue,
+		StopValue:         order.StopValue,
+		AllOrNone:         order.AllOrNone,
+		Fills:             fills,
+		TotalFilledCost:   totalCost.StringFixed(2),
+		SecuritiesDelta:   securitiesDelta,
+		CostDelta:         costDelta,
+		CreatedAt:         order.CreatedAt,
+		UpdatedAt:         order.UpdatedAt,
+	}
 }

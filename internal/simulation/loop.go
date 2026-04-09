@@ -1,0 +1,285 @@
+package simulation
+
+import (
+	"context"
+	"log"
+	"math/rand"
+	"time"
+
+	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
+
+	"github.com/market-simulator/internal/model"
+	"github.com/market-simulator/internal/orderbook"
+	"github.com/market-simulator/internal/repository"
+)
+
+type SimulationLoop struct {
+	engine        *orderbook.Engine
+	db            *gorm.DB
+	agentRepo     *repository.AgentRepository
+	listingRepo   *repository.ListingRepository
+	obRepo        *repository.OrderBookRepository
+	bankOrderRepo *repository.BankOrderRepository
+	priceWriter   *PriceWriter
+	agents        map[string]Agent            // archetype → Agent implementation
+	tickInterval  time.Duration
+	priceTicks    map[uint64][]decimal.Decimal // listingID → last N prices
+}
+
+func NewSimulationLoop(
+	engine *orderbook.Engine,
+	db *gorm.DB,
+	agentRepo *repository.AgentRepository,
+	listingRepo *repository.ListingRepository,
+	obRepo *repository.OrderBookRepository,
+	bankOrderRepo *repository.BankOrderRepository,
+	priceWriter *PriceWriter,
+	agents map[string]Agent,
+	tickInterval time.Duration,
+) *SimulationLoop {
+	return &SimulationLoop{
+		engine:        engine,
+		db:            db,
+		agentRepo:     agentRepo,
+		listingRepo:   listingRepo,
+		obRepo:        obRepo,
+		bankOrderRepo: bankOrderRepo,
+		priceWriter:   priceWriter,
+		agents:        agents,
+		tickInterval:  tickInterval,
+		priceTicks:    make(map[uint64][]decimal.Decimal),
+	}
+}
+
+func (s *SimulationLoop) Start(ctx context.Context) {
+	ticker := time.NewTicker(s.tickInterval)
+	defer ticker.Stop()
+	log.Printf("simulation loop started (interval=%s)", s.tickInterval)
+	for {
+		select {
+		case <-ticker.C:
+			s.tick(ctx)
+		case <-ctx.Done():
+			log.Println("simulation loop stopped")
+			return
+		}
+	}
+}
+
+func (s *SimulationLoop) tick(ctx context.Context) {
+	// 1. Load all agents and group by archetype
+	allAgents, err := s.agentRepo.ListAll()
+	if err != nil {
+		log.Printf("WARN: sim tick: load agents: %v", err)
+		return
+	}
+
+	// 2. Load all listings
+	listings, err := s.listingRepo.ListAll()
+	if err != nil {
+		log.Printf("WARN: sim tick: load listings: %v", err)
+		return
+	}
+
+	// 3. Build market data snapshots
+	marketData := make(map[uint64]ListingSnapshot)
+	for _, listing := range listings {
+		bestBid, _ := s.obRepo.BestBid(listing.ID)
+		bestAsk, _ := s.obRepo.BestAsk(listing.ID)
+
+		bb := decimal.Zero
+		if bestBid != nil {
+			bb = *bestBid
+		}
+		ba := decimal.Zero
+		if bestAsk != nil {
+			ba = *bestAsk
+		}
+
+		marketData[listing.ID] = ListingSnapshot{
+			ListingID:  listing.ID,
+			BestBid:    bb,
+			BestAsk:    ba,
+			LastPrice:  listing.Price,
+			Volume:     listing.Volume,
+			PriceTicks: s.priceTicks[listing.ID],
+		}
+	}
+
+	// 4. Select ~20% of agents randomly for this tick
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	selectedCount := len(allAgents) / 5
+	if selectedCount < 1 {
+		selectedCount = 1
+	}
+	perm := rng.Perm(len(allAgents))
+
+	totalTrades := 0
+
+	for i := 0; i < selectedCount && i < len(perm); i++ {
+		agent := allAgents[perm[i]]
+
+		agentImpl, ok := s.agents[agent.Archetype]
+		if !ok {
+			continue
+		}
+
+		// Load agent holdings
+		holdings, _ := s.agentRepo.ListHoldings(agent.ID)
+
+		// Get agent decisions
+		actions := agentImpl.Decide(&agent, holdings, marketData)
+
+		// Execute each action
+		for _, action := range actions {
+			direction := action.Direction // already "bid" or "ask"
+
+			entry := &model.OrderBookEntry{
+				ListingID:         action.ListingID,
+				Direction:         direction,
+				OrderType:         action.OrderType,
+				Quantity:          action.Quantity,
+				RemainingQuantity: action.Quantity,
+				AgentID:           &agent.ID,
+				Status:            "active",
+			}
+			if action.OrderType == "limit" {
+				price := action.Price
+				entry.Price = &price
+			}
+
+			_, trades, err := s.engine.SubmitOrder(entry)
+			if err != nil {
+				continue
+			}
+
+			totalTrades += len(trades)
+
+			// Process trades: update agent holdings and cash
+			for _, trade := range trades {
+				s.processAgentTrade(&agent, &trade, direction)
+
+				// Update listing price
+				_ = s.engine.UpdateListingPrice(trade.ListingID, trade.Price, trade.Quantity)
+
+				// Check if any bank orders got filled
+				s.checkBankOrderFills(&trade)
+			}
+		}
+	}
+
+	// 5. Update price ticks and write snapshots
+	for _, listing := range listings {
+		// Reload listing for latest price
+		updatedListing, err := s.listingRepo.GetByID(listing.ID)
+		if err != nil {
+			continue
+		}
+
+		ticks := s.priceTicks[listing.ID]
+		ticks = append(ticks, updatedListing.Price)
+		if len(ticks) > 50 {
+			ticks = ticks[len(ticks)-50:]
+		}
+		s.priceTicks[listing.ID] = ticks
+
+		// Write to InfluxDB
+		s.priceWriter.WritePriceSnapshot(updatedListing)
+	}
+
+	// 6. Trigger stop orders
+	for _, listing := range listings {
+		_, _ = s.engine.CheckAndTriggerStops(listing.ID)
+	}
+
+	if totalTrades > 0 {
+		log.Printf("tick: processed %d agents, %d trades", selectedCount, totalTrades)
+	}
+}
+
+// processAgentTrade updates agent cash and holdings after a trade
+func (s *SimulationLoop) processAgentTrade(agent *model.SimAgent, trade *model.Trade, direction string) {
+	cost := trade.Price.Mul(decimal.NewFromInt(trade.Quantity))
+
+	if direction == "bid" {
+		// Bought: reduce cash, increase holdings
+		newCash := agent.CashBalance.Sub(cost)
+		_ = s.agentRepo.UpdateCash(agent.ID, newCash)
+		agent.CashBalance = newCash
+
+		holding, err := s.agentRepo.GetHolding(agent.ID, trade.ListingID)
+		if err != nil {
+			// New holding
+			_ = s.agentRepo.UpsertHolding(&model.SimAgentHolding{
+				AgentID:     agent.ID,
+				ListingID:   trade.ListingID,
+				Quantity:    trade.Quantity,
+				AvgBuyPrice: trade.Price,
+			})
+		} else {
+			// Update existing
+			totalCost := holding.AvgBuyPrice.Mul(decimal.NewFromInt(holding.Quantity)).Add(cost)
+			newQty := holding.Quantity + trade.Quantity
+			holding.Quantity = newQty
+			holding.AvgBuyPrice = totalCost.Div(decimal.NewFromInt(newQty))
+			_ = s.agentRepo.UpsertHolding(holding)
+		}
+	} else {
+		// Sold: increase cash, decrease holdings
+		newCash := agent.CashBalance.Add(cost)
+		_ = s.agentRepo.UpdateCash(agent.ID, newCash)
+		agent.CashBalance = newCash
+
+		holding, err := s.agentRepo.GetHolding(agent.ID, trade.ListingID)
+		if err == nil && holding != nil {
+			holding.Quantity -= trade.Quantity
+			if holding.Quantity <= 0 {
+				holding.Quantity = 0
+			}
+			_ = s.agentRepo.UpsertHolding(holding)
+		}
+	}
+}
+
+// checkBankOrderFills checks if a trade filled any bank orders and records fills
+func (s *SimulationLoop) checkBankOrderFills(trade *model.Trade) {
+	// Check buy entry
+	s.recordBankFillIfNeeded(trade, trade.BuyEntryID)
+	// Check sell entry
+	s.recordBankFillIfNeeded(trade, trade.SellEntryID)
+}
+
+func (s *SimulationLoop) recordBankFillIfNeeded(trade *model.Trade, entryID uint64) {
+	var entry model.OrderBookEntry
+	if err := s.db.First(&entry, entryID).Error; err != nil {
+		return
+	}
+	if entry.BankOrderID == nil {
+		return // not a bank order
+	}
+
+	bankOrder, err := s.bankOrderRepo.GetByID(*entry.BankOrderID)
+	if err != nil {
+		return
+	}
+
+	cost := trade.Price.Mul(decimal.NewFromInt(trade.Quantity))
+	fill := &model.BankOrderFill{
+		BankOrderID: bankOrder.ID,
+		TradeID:     trade.ID,
+		Price:       trade.Price,
+		Quantity:    trade.Quantity,
+		TotalCost:   cost,
+		FilledAt:    trade.ExecutedAt,
+	}
+	_ = s.bankOrderRepo.CreateFill(fill)
+
+	bankOrder.FilledQuantity += trade.Quantity
+	if bankOrder.FilledQuantity >= bankOrder.Quantity {
+		bankOrder.Status = "filled"
+	} else {
+		bankOrder.Status = "partial"
+	}
+	_ = s.bankOrderRepo.Update(bankOrder)
+}

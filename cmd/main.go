@@ -149,12 +149,19 @@ func main() {
 	securityHandler := handler.NewSecurityHandler(securitySvc)
 	listingHandler := handler.NewListingHandler(listingSvc)
 	marketHandler := handler.NewMarketHandler(marketSvc)
+	dailyPriceRepo := repository.NewListingDailyPriceRepository(db)
+	historySvc := service.NewHistoryService(nil, dailyPriceRepo)
+	historyHandler := handler.NewHistoryHandler(historySvc)
+	settingRepo := repository.NewSystemSettingRepository(db)
+	agentRepo := repository.NewAgentRepository(db)
+	adminSvc := service.NewAdminService(db, settingRepo, agentRepo)
+	adminHandler := handler.NewAdminHandler(adminSvc)
 
 	// Auth middleware
 	authMW := middleware.APIKeyAuth(bankRepo)
 
 	// Set up router
-	r := handler.SetupRouter(bankHandler, exchangeHandler, securityHandler, listingHandler, marketHandler, authMW)
+	r := handler.SetupRouter(bankHandler, exchangeHandler, securityHandler, listingHandler, marketHandler, historyHandler, adminHandler, authMW)
 
 	// HTTP server
 	srv := &http.Server{

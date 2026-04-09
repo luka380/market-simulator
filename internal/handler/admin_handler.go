@@ -1,0 +1,59 @@
+package handler
+
+import (
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+	"github.com/market-simulator/internal/middleware"
+	"github.com/market-simulator/internal/service"
+)
+
+type AdminHandler struct {
+	adminSvc *service.AdminService
+}
+
+func NewAdminHandler(adminSvc *service.AdminService) *AdminHandler {
+	return &AdminHandler{adminSvc: adminSvc}
+}
+
+func (h *AdminHandler) ToggleHours(c *gin.Context) {
+	enabled, err := h.adminSvc.ToggleExchangeHours()
+	if err != nil {
+		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", err.Error())
+		return
+	}
+	middleware.ApiSuccess(c, gin.H{"exchange_hours_enabled": enabled})
+}
+
+func (h *AdminHandler) SetSpeed(c *gin.Context) {
+	var req struct {
+		TickSeconds int `json:"tick_seconds" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", err.Error())
+		return
+	}
+	if err := h.adminSvc.SetSimulationSpeed(req.TickSeconds); err != nil {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", err.Error())
+		return
+	}
+	middleware.ApiSuccess(c, gin.H{"tick_seconds": req.TickSeconds})
+}
+
+func (h *AdminHandler) ListAgents(c *gin.Context) {
+	agents, err := h.adminSvc.ListAgents()
+	if err != nil {
+		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", err.Error())
+		return
+	}
+	middleware.ApiSuccess(c, agents)
+}
+
+func (h *AdminHandler) GetStats(c *gin.Context) {
+	stats, err := h.adminSvc.GetStats()
+	if err != nil {
+		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", err.Error())
+		return
+	}
+	middleware.ApiSuccess(c, stats)
+}

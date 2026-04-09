@@ -1,0 +1,51 @@
+package handler
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+
+	"github.com/gin-gonic/gin"
+	"github.com/market-simulator/internal/middleware"
+	"github.com/market-simulator/internal/service"
+	"gorm.io/gorm"
+)
+
+type ExchangeHandler struct {
+	service *service.ExchangeService
+}
+
+func NewExchangeHandler(svc *service.ExchangeService) *ExchangeHandler {
+	return &ExchangeHandler{service: svc}
+}
+
+// List returns all stock exchanges.
+func (h *ExchangeHandler) List(c *gin.Context) {
+	exchanges, err := h.service.ListAll()
+	if err != nil {
+		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", "failed to fetch exchanges")
+		return
+	}
+	middleware.ApiSuccess(c, exchanges)
+}
+
+// GetByID returns a single stock exchange by ID.
+func (h *ExchangeHandler) GetByID(c *gin.Context) {
+	idStr := c.Param("id")
+	id, err := strconv.ParseUint(idStr, 10, 64)
+	if err != nil {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "invalid exchange id")
+		return
+	}
+
+	exchange, err := h.service.GetByID(id)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			middleware.ApiError(c, http.StatusNotFound, "not_found", "exchange not found")
+			return
+		}
+		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", "failed to fetch exchange")
+		return
+	}
+	middleware.ApiSuccess(c, exchange)
+}

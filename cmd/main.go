@@ -9,13 +9,16 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/gin-gonic/gin"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 
 	"github.com/market-simulator/internal/config"
+	"github.com/market-simulator/internal/handler"
+	"github.com/market-simulator/internal/middleware"
 	"github.com/market-simulator/internal/model"
+	"github.com/market-simulator/internal/repository"
 	"github.com/market-simulator/internal/seed"
+	"github.com/market-simulator/internal/service"
 )
 
 func main() {
@@ -101,8 +104,31 @@ func main() {
 		log.Printf("seeded %d listings", listingCount)
 	}
 
-	// Set up Gin router
-	r := gin.Default()
+	// Repositories
+	exchangeRepo := repository.NewExchangeRepository(db)
+	stockRepo := repository.NewStockRepository(db)
+	futuresRepo := repository.NewFuturesRepository(db)
+	forexRepo := repository.NewForexRepository(db)
+	optionRepo := repository.NewOptionRepository(db)
+	listingRepo := repository.NewListingRepository(db)
+	bankRepo := repository.NewBankRepository(db)
+
+	// Services
+	exchangeSvc := service.NewExchangeService(exchangeRepo)
+	securitySvc := service.NewSecurityService(stockRepo, futuresRepo, forexRepo, optionRepo, listingRepo)
+	listingSvc := service.NewListingService(listingRepo)
+
+	// Handlers
+	bankHandler := handler.NewBankHandler(bankRepo)
+	exchangeHandler := handler.NewExchangeHandler(exchangeSvc)
+	securityHandler := handler.NewSecurityHandler(securitySvc)
+	listingHandler := handler.NewListingHandler(listingSvc)
+
+	// Auth middleware
+	authMW := middleware.APIKeyAuth(bankRepo)
+
+	// Set up router
+	r := handler.SetupRouter(bankHandler, exchangeHandler, securityHandler, listingHandler, authMW)
 
 	// HTTP server
 	srv := &http.Server{

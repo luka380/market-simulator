@@ -68,3 +68,9 @@ func (r *ListingRepository) UpdatePrice(listing *model.Listing, price, high, low
 	listing.Volume = volume
 	return r.db.Save(listing).Error
 }
+
+func (r *ListingRepository) GetDailyPrices(listingID uint64, days int) ([]model.ListingDailyPrice, error) {
+	var prices []model.ListingDailyPrice
+	err := r.db.Where("listing_id = ?", listingID).Order("date DESC").Limit(days).Find(&prices).Error
+	return prices, err
+}

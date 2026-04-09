@@ -162,6 +162,11 @@ func main() {
 		Handler: r,
 	}
 
+	// Start reservation expiry loop
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go marketSvc.StartExpiryLoop(ctx)
+
 	// Start server in goroutine
 	go func() {
 		log.Printf("listening on :%s", cfg.HTTPPort)
@@ -175,10 +180,11 @@ func main() {
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 	log.Println("shutting down...")
+	cancel() // stop background loops
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := srv.Shutdown(ctx); err != nil {
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer shutdownCancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Fatalf("forced shutdown: %v", err)
 	}
 	log.Println("server stopped")

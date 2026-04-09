@@ -1,8 +1,10 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -530,6 +532,22 @@ func (s *MarketService) ListOrders(bankID uint64, filters repository.BankOrderFi
 	}
 
 	return results, nil
+}
+
+// StartExpiryLoop periodically expires pending reservations that have passed their TTL.
+func (s *MarketService) StartExpiryLoop(ctx context.Context) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			if err := s.ExpireReservations(); err != nil {
+				log.Printf("WARN: expire reservations: %v", err)
+			}
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 // buildOrderResult constructs the result with computed deltas.

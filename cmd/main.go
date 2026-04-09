@@ -1,7 +1,87 @@
 package main
 
-import "fmt"
+import (
+	"context"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+
+	"github.com/market-simulator/internal/config"
+	"github.com/market-simulator/internal/model"
+)
 
 func main() {
-	fmt.Println("Market Simulator starting...")
+	cfg := config.Load()
+	log.Println("Market Simulator starting...")
+
+	// Connect to PostgreSQL
+	db, err := gorm.Open(postgres.Open(cfg.DSN()), &gorm.Config{})
+	if err != nil {
+		log.Fatalf("failed to connect to database: %v", err)
+	}
+	log.Println("connected to database")
+
+	// AutoMigrate all models
+	if err := db.AutoMigrate(
+		&model.StockExchange{},
+		&model.Stock{},
+		&model.FuturesContract{},
+		&model.ForexPair{},
+		&model.Option{},
+		&model.Listing{},
+		&model.ListingDailyPrice{},
+		&model.OrderBookEntry{},
+		&model.Trade{},
+		&model.SimAgent{},
+		&model.SimAgentHolding{},
+		&model.Bank{},
+		&model.BankOrder{},
+		&model.BankOrderFill{},
+		&model.Reservation{},
+		&model.ReservationMatch{},
+		&model.SystemSetting{},
+	); err != nil {
+		log.Fatalf("auto-migration failed: %v", err)
+	}
+	log.Println("database migrated")
+
+	// db will be used by seeders in subsequent tasks
+	_ = db
+
+	// Set up Gin router
+	r := gin.Default()
+
+	// HTTP server
+	srv := &http.Server{
+		Addr:    ":" + cfg.HTTPPort,
+		Handler: r,
+	}
+
+	// Start server in goroutine
+	go func() {
+		log.Printf("listening on :%s", cfg.HTTPPort)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("server error: %v", err)
+		}
+	}()
+
+	// Graceful shutdown
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	<-quit
+	log.Println("shutting down...")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		log.Fatalf("forced shutdown: %v", err)
+	}
+	log.Println("server stopped")
 }

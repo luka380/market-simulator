@@ -12,14 +12,17 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 
+	"github.com/market-simulator/internal/cache"
 	"github.com/market-simulator/internal/config"
 	"github.com/market-simulator/internal/handler"
+	"github.com/market-simulator/internal/influx"
 	"github.com/market-simulator/internal/middleware"
 	"github.com/market-simulator/internal/model"
 	"github.com/market-simulator/internal/orderbook"
 	"github.com/market-simulator/internal/repository"
 	"github.com/market-simulator/internal/seed"
 	"github.com/market-simulator/internal/service"
+	"github.com/market-simulator/internal/simulation"
 )
 
 func main() {
@@ -136,12 +139,42 @@ func main() {
 		log.Println("order book seeded")
 	}
 
+	// Connect InfluxDB (graceful degradation)
+	var influxClient *influx.Client
+	influxClient = influx.NewClient(cfg.InfluxURL, cfg.InfluxToken, cfg.InfluxOrg, cfg.InfluxBucket)
+	log.Println("InfluxDB client initialized")
+
+	// Seed InfluxDB history
+	var allListings []model.Listing
+	db.Find(&allListings)
+	if err := seed.SeedHistory(influxClient, allListings, cfg.SeedHistoryDays); err != nil {
+		log.Printf("WARNING: history seeding: %v", err)
+	} else {
+		log.Printf("seeded %d days of price history", cfg.SeedHistoryDays)
+	}
+
+	// Connect Redis (graceful degradation)
+	var redisCache *cache.RedisCache
+	redisCache, err = cache.NewRedisCache(cfg.RedisAddr, "", 0)
+	if err != nil {
+		log.Printf("WARNING: Redis unavailable, running without cache: %v", err)
+		redisCache = nil
+	} else {
+		log.Println("connected to Redis")
+	}
+	_ = redisCache // will be used by listing service and simulation loop
+
 	// Services
 	exchangeSvc := service.NewExchangeService(exchangeRepo)
 	securitySvc := service.NewSecurityService(stockRepo, futuresRepo, forexRepo, optionRepo, listingRepo)
 	listingSvc := service.NewListingService(listingRepo)
 	resTTL := time.Duration(cfg.ReservationTTLSeconds) * time.Second
 	marketSvc := service.NewMarketService(engine, db, obRepo, resRepo, bankOrderRepo, resTTL)
+	dailyPriceRepo := repository.NewListingDailyPriceRepository(db)
+	historySvc := service.NewHistoryService(influxClient, dailyPriceRepo)
+	settingRepo := repository.NewSystemSettingRepository(db)
+	agentRepo := repository.NewAgentRepository(db)
+	adminSvc := service.NewAdminService(db, settingRepo, agentRepo)
 
 	// Handlers
 	bankHandler := handler.NewBankHandler(bankRepo)
@@ -149,12 +182,7 @@ func main() {
 	securityHandler := handler.NewSecurityHandler(securitySvc)
 	listingHandler := handler.NewListingHandler(listingSvc)
 	marketHandler := handler.NewMarketHandler(marketSvc)
-	dailyPriceRepo := repository.NewListingDailyPriceRepository(db)
-	historySvc := service.NewHistoryService(nil, dailyPriceRepo)
 	historyHandler := handler.NewHistoryHandler(historySvc)
-	settingRepo := repository.NewSystemSettingRepository(db)
-	agentRepo := repository.NewAgentRepository(db)
-	adminSvc := service.NewAdminService(db, settingRepo, agentRepo)
 	adminHandler := handler.NewAdminHandler(adminSvc)
 
 	// Auth middleware
@@ -169,10 +197,22 @@ func main() {
 		Handler: r,
 	}
 
-	// Start reservation expiry loop
+	// Start background loops
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go marketSvc.StartExpiryLoop(ctx)
+
+	// Start simulation loop
+	priceWriter := simulation.NewPriceWriter(influxClient)
+	agentImpls := map[string]simulation.Agent{
+		"market_maker":   &simulation.MarketMakerAgent{},
+		"day_trader":     &simulation.DayTraderAgent{},
+		"institutional":  simulation.NewInstitutionalAgent(),
+		"trend_follower": &simulation.TrendFollowerAgent{},
+	}
+	tickInterval := time.Duration(cfg.SimulationTickSeconds) * time.Second
+	simLoop := simulation.NewSimulationLoop(engine, db, agentRepo, listingRepo, obRepo, bankOrderRepo, dailyPriceRepo, priceWriter, agentImpls, tickInterval)
+	go simLoop.Start(ctx)
 
 	// Start server in goroutine
 	go func() {
@@ -193,6 +233,13 @@ func main() {
 	defer shutdownCancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Fatalf("forced shutdown: %v", err)
+	}
+
+	if influxClient != nil {
+		influxClient.Close()
+	}
+	if redisCache != nil {
+		redisCache.Close()
 	}
 	log.Println("server stopped")
 }

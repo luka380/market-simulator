@@ -1,0 +1,59 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: simulator
+      POSTGRES_PASSWORD: REMOVED_DB_PASSWORD
+      POSTGRES_DB: market_simulator
+    ports: ["5450:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U simulator -d market_simulator"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  influxdb:
+    image: influxdb:2
+    environment:
+      DOCKER_INFLUXDB_INIT_MODE: setup
+      DOCKER_INFLUXDB_INIT_USERNAME: admin
+      DOCKER_INFLUXDB_INIT_PASSWORD: REMOVED_INFLUX_ADMIN_PASSWORD
+      DOCKER_INFLUXDB_INIT_ORG: market-sim
+      DOCKER_INFLUXDB_INIT_BUCKET: market-data
+      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: REMOVED_INFLUX_TOKEN
+    ports: ["8086:8086"]
+    volumes: [influxdata:/var/lib/influxdb2]
+
+  redis:
+    image: redis:7-alpine
+    ports: ["6380:6379"]
+
+  simulator:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+      influxdb:
+        condition: service_started
+      redis:
+        condition: service_started
+    ports: ["9090:8080"]
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: simulator
+      DB_PASSWORD: REMOVED_DB_PASSWORD
+      DB_NAME: market_simulator
+      INFLUX_URL: http://influxdb:8086
+      INFLUX_TOKEN: REMOVED_INFLUX_TOKEN
+      INFLUX_ORG: market-sim
+      INFLUX_BUCKET: market-data
+      REDIS_ADDR: redis:6379
+      HTTP_PORT: 8080
+      SIMULATION_TICK_SECONDS: 15
+      EXCHANGE_HOURS_ENABLED: "true"
+
+volumes:
+  pgdata:
+  influxdata:

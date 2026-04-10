@@ -88,9 +88,46 @@ func buildServices(db *gorm.DB, resTTL time.Duration) (*service.MarketService, *
 	listingRepo := repository.NewListingRepository(db)
 	resRepo := repository.NewReservationRepository(db)
 	bankOrderRepo := repository.NewBankOrderRepository(db)
-	engine := orderbook.NewEngine(db, obRepo, tradeRepo, listingRepo)
+	agentRepo := repository.NewAgentRepository(db)
+	engine := orderbook.NewEngine(db, obRepo, tradeRepo, listingRepo, agentRepo)
 	marketSvc := service.NewMarketService(engine, db, obRepo, resRepo, bankOrderRepo, resTTL)
 	return marketSvc, obRepo
+}
+
+func buildEngine(db *gorm.DB) (*orderbook.Engine, *repository.AgentRepository) {
+	obRepo := repository.NewOrderBookRepository(db)
+	tradeRepo := repository.NewTradeRepository(db)
+	listingRepo := repository.NewListingRepository(db)
+	agentRepo := repository.NewAgentRepository(db)
+	engine := orderbook.NewEngine(db, obRepo, tradeRepo, listingRepo, agentRepo)
+	return engine, agentRepo
+}
+
+func seedTestAgent(t *testing.T, db *gorm.DB, name string, cash decimal.Decimal) model.SimAgent {
+	t.Helper()
+	agent := model.SimAgent{
+		Name:          name,
+		Archetype:     "day_trader",
+		CashBalance:   cash,
+		LockedCash:    decimal.Zero,
+		RiskTolerance: decimal.NewFromFloat(0.5),
+	}
+	db.Create(&agent)
+	return agent
+}
+
+func seedTestAgentWithHolding(t *testing.T, db *gorm.DB, name string, cash decimal.Decimal, listingID uint64, qty int64) model.SimAgent {
+	t.Helper()
+	agent := seedTestAgent(t, db, name, cash)
+	holding := model.SimAgentHolding{
+		AgentID:        agent.ID,
+		ListingID:      listingID,
+		Quantity:       qty,
+		LockedQuantity: 0,
+		AvgBuyPrice:    decimal.NewFromFloat(100.0),
+	}
+	db.Create(&holding)
+	return agent
 }
 
 func TestFullTradingFlow(t *testing.T) {
@@ -379,6 +416,183 @@ func TestMultiExchangeStockListings(t *testing.T) {
 
 	if listings[0].ExchangeID == listings[1].ExchangeID {
 		t.Error("expected listings on different exchanges")
+	}
+}
+
+func TestConservation_AgentCannotOverspend(t *testing.T) {
+	db := setupTestDB(t)
+	listing := seedTestListing(t, db)
+
+	// Agent with $1000 cash, locked = 0
+	agent := seedTestAgent(t, db, "PoorAgent", decimal.NewFromFloat(1000.0))
+
+	engine, agentRepo := buildEngine(db)
+
+	// Try to buy 20 units at $100 each → $2000 total, more than $1000 cash
+	price := decimal.NewFromFloat(100.0)
+	agentID := agent.ID
+	entry := &model.OrderBookEntry{
+		ListingID:         listing.ID,
+		Direction:         "bid",
+		OrderType:         "limit",
+		Price:             &price,
+		Quantity:          20,
+		RemainingQuantity: 20,
+		Status:            "active",
+		Version:           1,
+		AgentID:           &agentID,
+	}
+
+	_, _, err := engine.SubmitOrder(entry)
+	if err == nil {
+		t.Error("expected error for overspend, got nil")
+	}
+
+	// LockedCash must remain 0
+	refreshed, dbErr := agentRepo.GetByID(agent.ID)
+	if dbErr != nil {
+		t.Fatalf("GetByID failed: %v", dbErr)
+	}
+	if !refreshed.LockedCash.IsZero() {
+		t.Errorf("expected LockedCash=0 after failed order, got %s", refreshed.LockedCash)
+	}
+}
+
+func TestConservation_AgentCannotShortSell(t *testing.T) {
+	db := setupTestDB(t)
+	listing := seedTestListing(t, db)
+
+	// Agent with cash but NO holdings for this listing
+	agent := seedTestAgent(t, db, "NoSharesAgent", decimal.NewFromFloat(5000.0))
+
+	engine, _ := buildEngine(db)
+
+	price := decimal.NewFromFloat(100.0)
+	agentID := agent.ID
+	entry := &model.OrderBookEntry{
+		ListingID:         listing.ID,
+		Direction:         "ask",
+		OrderType:         "limit",
+		Price:             &price,
+		Quantity:          10,
+		RemainingQuantity: 10,
+		Status:            "active",
+		Version:           1,
+		AgentID:           &agentID,
+	}
+
+	_, _, err := engine.SubmitOrder(entry)
+	if err == nil {
+		t.Error("expected error for short sell with no holdings, got nil")
+	}
+}
+
+func TestConservation_TradeSettlement(t *testing.T) {
+	db := setupTestDB(t)
+	listing := seedTestListing(t, db)
+
+	// Buyer: $5000 cash, no holdings
+	buyer := seedTestAgent(t, db, "Buyer", decimal.NewFromFloat(5000.0))
+	// Seller: $1000 cash, 50 units holding
+	seller := seedTestAgentWithHolding(t, db, "Seller", decimal.NewFromFloat(1000.0), listing.ID, 50)
+
+	engine, agentRepo := buildEngine(db)
+
+	// Seller places ask at $100 for 10 units → should lock 10 units
+	askPrice := decimal.NewFromFloat(100.0)
+	sellerID := seller.ID
+	askEntry := &model.OrderBookEntry{
+		ListingID:         listing.ID,
+		Direction:         "ask",
+		OrderType:         "limit",
+		Price:             &askPrice,
+		Quantity:          10,
+		RemainingQuantity: 10,
+		Status:            "active",
+		Version:           1,
+		AgentID:           &sellerID,
+	}
+	_, _, err := engine.SubmitOrder(askEntry)
+	if err != nil {
+		t.Fatalf("seller ask failed: %v", err)
+	}
+
+	// Verify seller's holding is locked (10 units locked)
+	sellerHolding, err := agentRepo.GetHolding(seller.ID, listing.ID)
+	if err != nil {
+		t.Fatalf("GetHolding for seller failed: %v", err)
+	}
+	if sellerHolding.LockedQuantity != 10 {
+		t.Errorf("expected seller LockedQuantity=10 after ask, got %d", sellerHolding.LockedQuantity)
+	}
+
+	// Buyer places bid at $100 for 10 units → should match with seller's ask
+	bidPrice := decimal.NewFromFloat(100.0)
+	buyerID := buyer.ID
+	bidEntry := &model.OrderBookEntry{
+		ListingID:         listing.ID,
+		Direction:         "bid",
+		OrderType:         "limit",
+		Price:             &bidPrice,
+		Quantity:          10,
+		RemainingQuantity: 10,
+		Status:            "active",
+		Version:           1,
+		AgentID:           &buyerID,
+	}
+	_, trades, err := engine.SubmitOrder(bidEntry)
+	if err != nil {
+		t.Fatalf("buyer bid failed: %v", err)
+	}
+	if len(trades) == 0 {
+		t.Fatal("expected at least one trade to be recorded")
+	}
+
+	// Assert buyer: cash = $4000, locked = 0, holdings = 10
+	refreshedBuyer, err := agentRepo.GetByID(buyer.ID)
+	if err != nil {
+		t.Fatalf("GetByID buyer failed: %v", err)
+	}
+	expectedBuyerCash := decimal.NewFromFloat(4000.0)
+	if !refreshedBuyer.CashBalance.Equal(expectedBuyerCash) {
+		t.Errorf("buyer CashBalance: expected %s, got %s", expectedBuyerCash, refreshedBuyer.CashBalance)
+	}
+	if !refreshedBuyer.LockedCash.IsZero() {
+		t.Errorf("buyer LockedCash: expected 0, got %s", refreshedBuyer.LockedCash)
+	}
+	buyerHolding, err := agentRepo.GetHolding(buyer.ID, listing.ID)
+	if err != nil {
+		t.Fatalf("GetHolding buyer failed: %v", err)
+	}
+	if buyerHolding.Quantity != 10 {
+		t.Errorf("buyer holdings: expected 10, got %d", buyerHolding.Quantity)
+	}
+
+	// Assert seller: cash = $2000, holdings = 40, locked = 0
+	refreshedSeller, err := agentRepo.GetByID(seller.ID)
+	if err != nil {
+		t.Fatalf("GetByID seller failed: %v", err)
+	}
+	expectedSellerCash := decimal.NewFromFloat(2000.0)
+	if !refreshedSeller.CashBalance.Equal(expectedSellerCash) {
+		t.Errorf("seller CashBalance: expected %s, got %s", expectedSellerCash, refreshedSeller.CashBalance)
+	}
+	refreshedSellerHolding, err := agentRepo.GetHolding(seller.ID, listing.ID)
+	if err != nil {
+		t.Fatalf("GetHolding seller failed: %v", err)
+	}
+	if refreshedSellerHolding.Quantity != 40 {
+		t.Errorf("seller holdings: expected 40, got %d", refreshedSellerHolding.Quantity)
+	}
+	if refreshedSellerHolding.LockedQuantity != 0 {
+		t.Errorf("seller LockedQuantity: expected 0, got %d", refreshedSellerHolding.LockedQuantity)
+	}
+
+	// Assert total cash conserved: buyer($4000) + seller($2000) = $6000 = original $5000 + $1000
+	totalCash := refreshedBuyer.CashBalance.Add(refreshedSeller.CashBalance)
+	expectedTotal := decimal.NewFromFloat(6000.0)
+	if !totalCash.Equal(expectedTotal) {
+		t.Errorf("total cash conservation violated: expected %s, got %s", expectedTotal, totalCash)
 	}
 }
 

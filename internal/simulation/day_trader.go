@@ -15,7 +15,7 @@ func (a *DayTraderAgent) Decide(agent *model.SimAgent, holdings []model.SimAgent
 	// Build a holdings map for quick lookup
 	holdingsMap := make(map[uint64]int64)
 	for _, h := range holdings {
-		holdingsMap[h.ListingID] = h.Quantity
+		holdingsMap[h.ListingID] = h.AvailableQuantity()
 	}
 
 	// Count unique positions

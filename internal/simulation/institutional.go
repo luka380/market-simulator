@@ -114,7 +114,7 @@ func (a *InstitutionalAgent) Decide(agent *model.SimAgent, holdings []model.SimA
 		// Only buy if agent has enough cash (price * qty < cashBalance * 0.1)
 		if direction == "bid" {
 			cost := orderPrice.Mul(decimal.NewFromInt(qty))
-			budget := agent.CashBalance.Mul(decimal.NewFromFloat(0.1))
+			budget := agent.AvailableCash().Mul(decimal.NewFromFloat(0.1))
 			if cost.GreaterThan(budget) {
 				continue
 			}

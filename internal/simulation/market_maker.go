@@ -61,10 +61,10 @@ func (a *MarketMakerAgent) Decide(
 
 		// Basic cash check for the bid side.
 		bidCost := bidPrice.Mul(decimal.NewFromInt(qty))
-		if agent.CashBalance.LessThan(bidCost) {
+		if agent.AvailableCash().LessThan(bidCost) {
 			// Reduce quantity to what cash allows, at minimum 1.
 			if bidPrice.IsPositive() {
-				maxQty := agent.CashBalance.Div(bidPrice).IntPart()
+				maxQty := agent.AvailableCash().Div(bidPrice).IntPart()
 				if maxQty <= 0 {
 					continue // cannot afford even one unit
 				}
@@ -72,6 +72,24 @@ func (a *MarketMakerAgent) Decide(
 			} else {
 				continue
 			}
+		}
+
+		// Check available holdings for the ask side.
+		var availableQty int64
+		for _, holding := range holdings {
+			if holding.ListingID == h.ListingID {
+				availableQty = holding.AvailableQuantity()
+				break
+			}
+		}
+		askQty := qty
+		if askQty > availableQty {
+			askQty = availableQty
+		}
+		if askQty <= 0 {
+			// Only post the bid
+			actions = append(actions, AgentAction{ListingID: h.ListingID, Direction: "bid", OrderType: "limit", Price: bidPrice, Quantity: qty})
+			continue
 		}
 
 		actions = append(actions, AgentAction{
@@ -87,7 +105,7 @@ func (a *MarketMakerAgent) Decide(
 			Direction: "ask",
 			OrderType: "limit",
 			Price:     askPrice,
-			Quantity:  qty,
+			Quantity:  askQty,
 		})
 	}
 

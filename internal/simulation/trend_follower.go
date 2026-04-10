@@ -15,7 +15,7 @@ func (a *TrendFollowerAgent) Decide(agent *model.SimAgent, holdings []model.SimA
 	// Build holdings map for quick lookup
 	holdingsMap := make(map[uint64]int64)
 	for _, h := range holdings {
-		holdingsMap[h.ListingID] = h.Quantity
+		holdingsMap[h.ListingID] = h.AvailableQuantity()
 	}
 
 	riskScale := agent.RiskTolerance.InexactFloat64()

@@ -15,6 +15,7 @@ func SetupRouter(
 	registryHandler *ExchangeRegistryHandler,
 	protocolProvider *protocol.ProviderHandler,
 	callbackHandler *protocol.CallbackHandler,
+	wsHandler *protocol.WSHandler,
 	authMiddleware gin.HandlerFunc,
 ) *gin.Engine {
 	r := gin.Default()
@@ -98,6 +99,9 @@ func SetupRouter(
 
 		// Settlement
 		proto.POST("/receive-payment", protocolProvider.ReceivePayment)
+
+		// WebSocket upgrade
+		proto.GET("/ws", wsHandler.HandleUpgrade)
 	}
 
 	// Protocol callbacks (this service as client)

@@ -68,6 +68,9 @@ func SetupRouter(
 			admin.GET("/stats", adminHandler.GetStats)
 			admin.GET("/fast-mode", adminHandler.GetFastMode)
 			admin.POST("/fast-mode", adminHandler.SetFastMode)
+			admin.GET("/agent-external-trading", adminHandler.GetExternalTrading)
+			admin.POST("/agent-external-trading", adminHandler.SetExternalTrading)
+			admin.GET("/conservation-check", adminHandler.CheckConservation)
 		}
 	}
 

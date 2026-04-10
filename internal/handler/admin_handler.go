@@ -81,3 +81,38 @@ func (h *AdminHandler) SetFastMode(c *gin.Context) {
 	}
 	middleware.ApiSuccess(c, gin.H{"fast_mode_multiplier": req.Multiplier})
 }
+
+func (h *AdminHandler) GetExternalTrading(c *gin.Context) {
+	cfg, err := h.adminSvc.GetExternalTrading()
+	if err != nil {
+		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", err.Error())
+		return
+	}
+	middleware.ApiSuccess(c, cfg)
+}
+
+func (h *AdminHandler) SetExternalTrading(c *gin.Context) {
+	var req struct {
+		BuyEnabled  bool `json:"buy_enabled"`
+		SellEnabled bool `json:"sell_enabled"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", err.Error())
+		return
+	}
+	cfg, err := h.adminSvc.SetExternalTrading(req.BuyEnabled, req.SellEnabled)
+	if err != nil {
+		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", err.Error())
+		return
+	}
+	middleware.ApiSuccess(c, cfg)
+}
+
+func (h *AdminHandler) CheckConservation(c *gin.Context) {
+	report, err := h.adminSvc.CheckConservation()
+	if err != nil {
+		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", err.Error())
+		return
+	}
+	middleware.ApiSuccess(c, report)
+}

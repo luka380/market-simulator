@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/market-simulator/internal/model"
 	"github.com/market-simulator/internal/repository"
+	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
 
@@ -99,4 +101,47 @@ func (s *AdminService) SetFastMode(multiplier float64) error {
 		return fmt.Errorf("multiplier must be between 0.1 and 10.0")
 	}
 	return s.settingRepo.Set("fast_mode_multiplier", strconv.FormatFloat(multiplier, 'f', 2, 64))
+}
+
+type ExternalTradingConfig struct {
+	BuyEnabled  bool `json:"buy_enabled"`
+	SellEnabled bool `json:"sell_enabled"`
+}
+
+func (s *AdminService) GetExternalTrading() (*ExternalTradingConfig, error) {
+	buyVal, _ := s.settingRepo.Get("agent_external_buy_enabled")
+	sellVal, _ := s.settingRepo.Get("agent_external_sell_enabled")
+	return &ExternalTradingConfig{
+		BuyEnabled:  buyVal == "true",
+		SellEnabled: sellVal == "true",
+	}, nil
+}
+
+func (s *AdminService) SetExternalTrading(buy, sell bool) (*ExternalTradingConfig, error) {
+	if err := s.settingRepo.Set("agent_external_buy_enabled", strconv.FormatBool(buy)); err != nil {
+		return nil, err
+	}
+	if err := s.settingRepo.Set("agent_external_sell_enabled", strconv.FormatBool(sell)); err != nil {
+		return nil, err
+	}
+	return &ExternalTradingConfig{BuyEnabled: buy, SellEnabled: sell}, nil
+}
+
+type ConservationReport struct {
+	TotalAgentCash  string `json:"total_agent_cash"`
+	TotalLockedCash string `json:"total_locked_cash"`
+	TotalAvailCash  string `json:"total_available_cash"`
+	ConservationOK  bool   `json:"conservation_ok"`
+}
+
+func (s *AdminService) CheckConservation() (*ConservationReport, error) {
+	var totalCash, totalLocked decimal.Decimal
+	s.db.Model(&model.SimAgent{}).Select("COALESCE(SUM(cash_balance), 0)").Scan(&totalCash)
+	s.db.Model(&model.SimAgent{}).Select("COALESCE(SUM(locked_cash), 0)").Scan(&totalLocked)
+	return &ConservationReport{
+		TotalAgentCash:  totalCash.StringFixed(2),
+		TotalLockedCash: totalLocked.StringFixed(2),
+		TotalAvailCash:  totalCash.Sub(totalLocked).StringFixed(2),
+		ConservationOK:  totalLocked.GreaterThanOrEqual(decimal.Zero) && totalLocked.LessThanOrEqual(totalCash),
+	}, nil
 }

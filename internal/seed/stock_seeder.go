@@ -257,17 +257,7 @@ var sectorPriceRanges = map[string]priceRange{
 // Returns the number of stocks seeded and any error.
 func SeedStocks(db *gorm.DB, count int) (int, error) {
 	repo := repository.NewStockRepository(db)
-	exchRepo := repository.NewExchangeRepository(db)
 
-	exchanges, err := exchRepo.ListAll()
-	if err != nil {
-		return 0, fmt.Errorf("list exchanges: %w", err)
-	}
-	if len(exchanges) == 0 {
-		return 0, fmt.Errorf("no exchanges found; seed exchanges first")
-	}
-
-	// Deterministic RNG with fixed seed for idempotent runs.
 	//nolint:gosec
 	rng := rand.New(rand.NewSource(42))
 
@@ -278,22 +268,16 @@ func SeedStocks(db *gorm.DB, count int) (int, error) {
 
 	seeded := 0
 	for _, def := range defs {
-		exchangeID := exchanges[rng.Intn(len(exchanges))].ID
-
 		pr := sectorPriceRanges[def.Sector]
-		_ = pr.min + rng.Float64()*(pr.max-pr.min) // generate price (used for future price seeding)
+		_ = pr.min + rng.Float64()*(pr.max-pr.min)
 
-		// Outstanding shares: random 1M–10B
 		outstandingShares := int64(1_000_000) + rng.Int63n(9_999_000_000)
-
-		// Dividend yield: 0.00–0.08 (6 decimal places)
 		dividendYield := decimal.NewFromFloat(rng.Float64() * 0.08).Round(6)
 
 		stock := &model.Stock{
 			Ticker:            def.Ticker,
 			Name:              def.Name,
 			Sector:            def.Sector,
-			ExchangeID:        exchangeID,
 			OutstandingShares: outstandingShares,
 			DividendYield:     dividendYield,
 		}

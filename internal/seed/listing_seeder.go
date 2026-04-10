@@ -2,6 +2,8 @@ package seed
 
 import (
 	"fmt"
+	"math/rand"
+	"sort"
 	"time"
 	"unicode"
 
@@ -45,6 +47,32 @@ var futuresPrefixPrices = map[string]float64{
 	"LB": 550.0,
 }
 
+// majorCrossListingMICs is the list of major exchange MIC codes for cross-listings.
+var majorCrossListingMICs = []string{
+	"XNYS", // NYSE
+	"XNAS", // NASDAQ
+	"XLON", // London
+	"XJPX", // Tokyo
+	"XHKG", // Hong Kong
+	"XPAR", // Euronext Paris
+	"XETR", // XETR (Frankfurt)
+	"XSES", // Singapore
+	"XASX", // Australia
+	"XTSE", // Toronto
+}
+
+// sectorHomeCountries maps a sector to its home country Polity values (full names as stored in DB).
+var sectorHomeCountries = map[string][]string{
+	"Technology":  {"United States"},
+	"Energy":      {"United States", "United Kingdom"},
+	"Finance":     {"United States", "United Kingdom"},
+	"Healthcare":  {"United States"},
+	"Consumer":    {"United States", "United Kingdom", "Japan"},
+	"Industrial":  {"United States", "Germany", "Japan"},
+	"Materials":   {"United States", "Australia", "Canada"},
+	"Utilities":   {"United States"},
+}
+
 // extractFuturesPrefix returns the commodity code prefix from a futures ticker
 // by stripping the trailing month letter and 2-digit year (e.g. "CLN26" -> "CL").
 func extractFuturesPrefix(ticker string) string {
@@ -66,7 +94,92 @@ func extractFuturesPrefix(ticker string) string {
 	return string(runes[:n-3])
 }
 
-// SeedListings creates one Listing per security (stock, futures, forex, option).
+// assignExchangesForStock determines which exchanges a stock should be listed on,
+// based on its rank among all stocks by outstanding shares (cap tier proxy).
+// allShares is sorted ascending. rng is used for deterministic selection.
+// Returns a slice of exchange IDs (home exchange first).
+func assignExchangesForStock(
+	stock model.Stock,
+	allShares []int64,
+	exchangesByAcronym map[string]*model.StockExchange,
+	exchangesByCountry map[string][]*model.StockExchange,
+	rng *rand.Rand,
+) []uint64 {
+	n := len(allShares)
+	if n == 0 {
+		return nil
+	}
+
+	// Find rank of this stock (0-based index in sorted ascending slice).
+	rank := sort.Search(n, func(i int) bool { return allShares[i] >= stock.OutstandingShares })
+
+	// Determine cap tier and number of exchanges.
+	pct := float64(rank) / float64(n)
+	var minEx, maxEx int
+	switch {
+	case pct >= 0.70: // top 30% by shares = large cap
+		minEx, maxEx = 3, 5
+	case pct >= 0.30: // middle 40% = mid cap
+		minEx, maxEx = 2, 3
+	default: // bottom 30% = small cap
+		minEx, maxEx = 1, 2
+	}
+	numExchanges := minEx + rng.Intn(maxEx-minEx+1)
+
+	// Pick home exchange from sector's country pool.
+	homeCountries := sectorHomeCountries[stock.Sector]
+	if len(homeCountries) == 0 {
+		homeCountries = []string{"United States"}
+	}
+
+	// Pick a random home country from the sector pool.
+	homeCountry := homeCountries[rng.Intn(len(homeCountries))]
+	countryExchanges := exchangesByCountry[homeCountry]
+
+	var homeExchangeID uint64
+	if len(countryExchanges) > 0 {
+		homeEx := countryExchanges[rng.Intn(len(countryExchanges))]
+		homeExchangeID = homeEx.ID
+	} else {
+		// Fallback: use NYSE
+		if ex := exchangesByAcronym["XNYS"]; ex != nil {
+			homeExchangeID = ex.ID
+		} else if ex := exchangesByAcronym["NYSE"]; ex != nil {
+			homeExchangeID = ex.ID
+		}
+	}
+
+	result := []uint64{homeExchangeID}
+
+	if numExchanges <= 1 {
+		return result
+	}
+
+	// Shuffle the major cross-listing MICs and pick additional exchanges.
+	shuffled := make([]string, len(majorCrossListingMICs))
+	copy(shuffled, majorCrossListingMICs)
+	rng.Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
+
+	seen := map[uint64]bool{homeExchangeID: true}
+	for _, mic := range shuffled {
+		if len(result) >= numExchanges {
+			break
+		}
+		ex := exchangesByAcronym[mic]
+		if ex == nil {
+			continue
+		}
+		if seen[ex.ID] {
+			continue
+		}
+		seen[ex.ID] = true
+		result = append(result, ex.ID)
+	}
+
+	return result
+}
+
+// SeedListings creates Listing rows per security (stocks get multiple listings based on cap tier).
 // It loads all securities from the DB and upserts listings using batch insert.
 // Returns the total number of listings seeded and any error.
 func SeedListings(db *gorm.DB) (int, error) {
@@ -74,6 +187,7 @@ func SeedListings(db *gorm.DB) (int, error) {
 	futuresRepo := repository.NewFuturesRepository(db)
 	forexRepo := repository.NewForexRepository(db)
 	optionRepo := repository.NewOptionRepository(db)
+	exchangeRepo := repository.NewExchangeRepository(db)
 
 	stocks, err := stockRepo.ListAll()
 	if err != nil {
@@ -95,37 +209,70 @@ func SeedListings(db *gorm.DB) (int, error) {
 		return 0, fmt.Errorf("listing seeder: list options: %w", err)
 	}
 
+	exchanges, err := exchangeRepo.ListAll()
+	if err != nil {
+		return 0, fmt.Errorf("listing seeder: list exchanges: %w", err)
+	}
+
+	// Build lookup maps.
+	// exchangesByAcronym indexes by both Acronym and MICCode for flexible lookup.
+	exchangesByAcronym := make(map[string]*model.StockExchange, len(exchanges)*2)
+	// exchangesByCountry indexes by Polity (full country name).
+	exchangesByCountry := make(map[string][]*model.StockExchange)
+	for i := range exchanges {
+		ex := &exchanges[i]
+		exchangesByAcronym[ex.Acronym] = ex
+		exchangesByAcronym[ex.MICCode] = ex
+		exchangesByCountry[ex.Polity] = append(exchangesByCountry[ex.Polity], ex)
+	}
+
+	// Build sorted outstanding shares slice for cap-tier ranking.
+	allShares := make([]int64, len(stocks))
+	for i, s := range stocks {
+		allShares[i] = s.OutstandingShares
+	}
+	sort.Slice(allShares, func(i, j int) bool { return allShares[i] < allShares[j] })
+
+	// Deterministic RNG seeded with 55.
+	rng := rand.New(rand.NewSource(55))
+
 	now := time.Now().UTC()
 
-	// Build a map of stockID -> exchangeID for option listing exchange resolution.
-	stockExchangeMap := make(map[uint64]uint64, len(stocks))
-	for _, s := range stocks {
-		stockExchangeMap[s.ID] = s.ExchangeID
-	}
+	// stockHomeExchange maps stockID -> first (home) exchangeID for option listings.
+	stockHomeExchange := make(map[uint64]uint64, len(stocks))
 
 	var listings []model.Listing
 
-	// --- Stocks ---
+	// --- Stocks (multiple listings per stock based on cap tier) ---
 	for _, s := range stocks {
 		midPrice, ok := sectorMidPrices[s.Sector]
 		if !ok {
-			midPrice = 100.0 // safe fallback
+			midPrice = 100.0
 		}
 		price := decimal.NewFromFloat(midPrice)
 		high := decimal.NewFromFloat(midPrice * 1.02)
 		low := decimal.NewFromFloat(midPrice * 0.98)
 
-		listings = append(listings, model.Listing{
-			SecurityID:   s.ID,
-			SecurityType: "stock",
-			ExchangeID:   s.ExchangeID,
-			Price:        price,
-			High:         high,
-			Low:          low,
-			Change:       decimal.Zero,
-			Volume:       0,
-			LastRefresh:  now,
-		})
+		exchangeIDs := assignExchangesForStock(s, allShares, exchangesByAcronym, exchangesByCountry, rng)
+		for i, exchID := range exchangeIDs {
+			if exchID == 0 {
+				continue
+			}
+			if i == 0 {
+				stockHomeExchange[s.ID] = exchID
+			}
+			listings = append(listings, model.Listing{
+				SecurityID:   s.ID,
+				SecurityType: "stock",
+				ExchangeID:   exchID,
+				Price:        price,
+				High:         high,
+				Low:          low,
+				Change:       decimal.Zero,
+				Volume:       0,
+				LastRefresh:  now,
+			})
+		}
 	}
 
 	// --- Futures ---
@@ -133,7 +280,7 @@ func SeedListings(db *gorm.DB) (int, error) {
 		prefix := extractFuturesPrefix(fc.Ticker)
 		basePrice, ok := futuresPrefixPrices[prefix]
 		if !ok {
-			basePrice = 100.0 // safe fallback
+			basePrice = 100.0
 		}
 		price := decimal.NewFromFloat(basePrice)
 		high := decimal.NewFromFloat(basePrice * 1.01)
@@ -160,7 +307,7 @@ func SeedListings(db *gorm.DB) (int, error) {
 		if baseOK && quoteOK && quoteRate != 0 {
 			rate = baseRate / quoteRate
 		} else {
-			rate = 1.0 // safe fallback
+			rate = 1.0
 		}
 		price := decimal.NewFromFloat(rate)
 		high := decimal.NewFromFloat(rate * 1.001)
@@ -185,7 +332,7 @@ func SeedListings(db *gorm.DB) (int, error) {
 		high := premium.Mul(decimal.NewFromFloat(1.05))
 		low := premium.Mul(decimal.NewFromFloat(0.95))
 
-		exchID := stockExchangeMap[opt.StockID]
+		exchID := stockHomeExchange[opt.StockID]
 
 		listings = append(listings, model.Listing{
 			SecurityID:   opt.ID,

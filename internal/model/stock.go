@@ -12,8 +12,6 @@ type Stock struct {
 	Name              string          `gorm:"not null" json:"name"`
 	OutstandingShares int64           `gorm:"not null" json:"outstanding_shares"`
 	DividendYield     decimal.Decimal `gorm:"type:numeric(10,6);not null;default:0" json:"dividend_yield"`
-	ExchangeID        uint64          `gorm:"not null;index" json:"exchange_id"`
-	Exchange          StockExchange   `gorm:"foreignKey:ExchangeID" json:"-"`
 	Sector            string          `gorm:"not null" json:"sector"`
 	CreatedAt         time.Time       `json:"created_at"`
 	UpdatedAt         time.Time       `json:"updated_at"`

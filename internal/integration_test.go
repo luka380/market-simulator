@@ -35,6 +35,7 @@ func setupTestDB(t *testing.T) *gorm.DB {
 		&model.SimAgent{},
 		&model.SimAgentHolding{},
 		&model.SystemSetting{},
+		&model.ExternalExchange{},
 	)
 	if err != nil {
 		t.Fatalf("auto-migrate failed: %v", err)
@@ -593,6 +594,115 @@ func TestConservation_TradeSettlement(t *testing.T) {
 	expectedTotal := decimal.NewFromFloat(6000.0)
 	if !totalCash.Equal(expectedTotal) {
 		t.Errorf("total cash conservation violated: expected %s, got %s", expectedTotal, totalCash)
+	}
+}
+
+func TestProtocolReserveConfirmFlow(t *testing.T) {
+	db := setupTestDB(t)
+
+	// Seed exchange, stock, listing
+	exchange := seedTestExchange(t, db)
+	stock := &model.Stock{Ticker: "PROTO", Name: "Protocol Test Inc.", Sector: "Technology", OutstandingShares: 1000000, DividendYield: decimal.NewFromFloat(0.01)}
+	db.Create(stock)
+	listing := &model.Listing{
+		SecurityID:   stock.ID,
+		SecurityType: "stock",
+		ExchangeID:   exchange.ID,
+		Price:        decimal.NewFromFloat(50.0),
+		High:         decimal.NewFromFloat(50.0),
+		Low:          decimal.NewFromFloat(50.0),
+		Version:      1,
+	}
+	db.Create(listing)
+
+	// Register a bank
+	bank := seedTestBank(t, db, "ProtocolBank")
+
+	// Seed ask entries on the order book
+	askPrice := decimal.NewFromFloat(50.0)
+	entry := &model.OrderBookEntry{
+		ListingID:         listing.ID,
+		Direction:         "ask",
+		OrderType:         "limit",
+		Price:             &askPrice,
+		Quantity:          30,
+		RemainingQuantity: 30,
+		Status:            "active",
+		Version:           1,
+	}
+	db.Create(entry)
+
+	marketSvc, _ := buildServices(db, 30*time.Second)
+
+	// Reserve (same path the protocol handler uses)
+	reserveResult, err := marketSvc.Reserve(bank.ID, listing.ID, "buy", 30)
+	if err != nil {
+		t.Fatalf("Reserve failed: %v", err)
+	}
+	if reserveResult.TotalQuantity != 30 {
+		t.Errorf("expected 30 reserved, got %d", reserveResult.TotalQuantity)
+	}
+	if reserveResult.TotalPrice.IsZero() {
+		t.Error("expected non-zero total price")
+	}
+
+	// Confirm
+	if err := marketSvc.Confirm(bank.ID, reserveResult.ReservationID); err != nil {
+		t.Fatalf("Confirm failed: %v", err)
+	}
+
+	// Verify reservation status is "confirmed"
+	res, _, err := marketSvc.GetReservation(bank.ID, reserveResult.ReservationID)
+	if err != nil {
+		t.Fatalf("GetReservation failed: %v", err)
+	}
+	if res.Status != "confirmed" {
+		t.Errorf("expected reservation status 'confirmed', got '%s'", res.Status)
+	}
+}
+
+func TestExternalExchangeRegistration(t *testing.T) {
+	db := setupTestDB(t)
+
+	extRepo := repository.NewExternalExchangeRepository(db)
+
+	// Create a bank
+	bank := seedTestBank(t, db, "ExtTestBank")
+
+	// Create an ExternalExchange with source "bank"
+	ext := &model.ExternalExchange{
+		Name:        "Partner Exchange",
+		BaseURL:     "https://partner.example.com/protocol",
+		Source:      "bank",
+		BankID:      &bank.ID,
+		ProtocolKey: "dep_test_key_1234",
+		Active:      true,
+	}
+	if err := extRepo.Create(ext); err != nil {
+		t.Fatalf("Create ExternalExchange failed: %v", err)
+	}
+
+	// List active exchanges — verify count is 1
+	active, err := extRepo.ListActive()
+	if err != nil {
+		t.Fatalf("ListActive failed: %v", err)
+	}
+	if len(active) != 1 {
+		t.Errorf("expected 1 active exchange, got %d", len(active))
+	}
+
+	// Deactivate
+	if err := extRepo.Deactivate(ext.ID); err != nil {
+		t.Fatalf("Deactivate failed: %v", err)
+	}
+
+	// List active exchanges — verify count is 0
+	active, err = extRepo.ListActive()
+	if err != nil {
+		t.Fatalf("ListActive after deactivate failed: %v", err)
+	}
+	if len(active) != 0 {
+		t.Errorf("expected 0 active exchanges after deactivate, got %d", len(active))
 	}
 }
 

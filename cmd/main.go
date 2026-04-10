@@ -137,9 +137,10 @@ func main() {
 	tradeRepo := repository.NewTradeRepository(db)
 	resRepo := repository.NewReservationRepository(db)
 	bankOrderRepo := repository.NewBankOrderRepository(db)
+	agentRepo := repository.NewAgentRepository(db)
 
 	// Matching engine
-	engine := orderbook.NewEngine(db, obRepo, tradeRepo, listingRepo)
+	engine := orderbook.NewEngine(db, obRepo, tradeRepo, listingRepo, agentRepo)
 
 	// Seed order books (must be after engine and agents)
 	if err := seed.SeedOrderBooks(db, engine); err != nil {
@@ -182,7 +183,6 @@ func main() {
 	dailyPriceRepo := repository.NewListingDailyPriceRepository(db)
 	historySvc := service.NewHistoryService(influxClient, dailyPriceRepo)
 	settingRepo := repository.NewSystemSettingRepository(db)
-	agentRepo := repository.NewAgentRepository(db)
 	adminSvc := service.NewAdminService(db, settingRepo, agentRepo)
 
 	// Handlers

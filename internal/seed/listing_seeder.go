@@ -333,6 +333,13 @@ func SeedListings(db *gorm.DB) (int, error) {
 		low := premium.Mul(decimal.NewFromFloat(0.95))
 
 		exchID := stockHomeExchange[opt.StockID]
+		if exchID == 0 {
+			if len(exchanges) > 0 {
+				exchID = exchanges[0].ID
+			} else {
+				continue
+			}
+		}
 
 		listings = append(listings, model.Listing{
 			SecurityID:   opt.ID,

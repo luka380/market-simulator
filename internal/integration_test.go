@@ -350,3 +350,54 @@ func TestListOrders(t *testing.T) {
 		t.Errorf("expected 2 orders, got %d", len(orders))
 	}
 }
+
+func TestMultiExchangeStockListings(t *testing.T) {
+	db := setupTestDB(t)
+
+	// Create two exchanges
+	nyse := &model.StockExchange{Name: "Test NYSE", Acronym: "TNYSE", MICCode: "TNYSE", Polity: "US", Currency: "USD", TimeZone: "America/New_York", OpenTime: "09:30", CloseTime: "16:00"}
+	lse := &model.StockExchange{Name: "Test LSE", Acronym: "TLSE", MICCode: "TLSE", Polity: "GB", Currency: "GBP", TimeZone: "Europe/London", OpenTime: "08:00", CloseTime: "16:30"}
+	db.Create(nyse)
+	db.Create(lse)
+
+	// Create a stock (no ExchangeID)
+	stock := &model.Stock{Ticker: "MTEST", Name: "Multi Exchange Test", Sector: "Technology", OutstandingShares: 1000000, DividendYield: decimal.NewFromFloat(0.02)}
+	db.Create(stock)
+
+	// Create two listings for the same stock on different exchanges
+	listing1 := &model.Listing{SecurityID: stock.ID, SecurityType: "stock", ExchangeID: nyse.ID, Price: decimal.NewFromFloat(100.0)}
+	listing2 := &model.Listing{SecurityID: stock.ID, SecurityType: "stock", ExchangeID: lse.ID, Price: decimal.NewFromFloat(100.0)}
+	db.Create(listing1)
+	db.Create(listing2)
+
+	// Verify both listings exist
+	var listings []model.Listing
+	db.Where("security_id = ? AND security_type = 'stock'", stock.ID).Find(&listings)
+	if len(listings) != 2 {
+		t.Fatalf("expected 2 listings, got %d", len(listings))
+	}
+
+	if listings[0].ExchangeID == listings[1].ExchangeID {
+		t.Error("expected listings on different exchanges")
+	}
+}
+
+func TestFastModeMultiplier(t *testing.T) {
+	db := setupTestDB(t)
+
+	settingRepo := repository.NewSystemSettingRepository(db)
+
+	// Set to 2.5
+	err := settingRepo.Set("fast_mode_multiplier", "2.50")
+	if err != nil {
+		t.Fatalf("failed to set fast_mode_multiplier: %v", err)
+	}
+
+	val, err := settingRepo.Get("fast_mode_multiplier")
+	if err != nil {
+		t.Fatalf("failed to get fast_mode_multiplier: %v", err)
+	}
+	if val != "2.50" {
+		t.Errorf("expected 2.50, got %s", val)
+	}
+}

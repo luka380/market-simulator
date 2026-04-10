@@ -1,6 +1,7 @@
 package internal
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/market-simulator/internal/model"
 	"github.com/market-simulator/internal/orderbook"
+	"github.com/market-simulator/internal/protocol"
 	"github.com/market-simulator/internal/repository"
 	"github.com/market-simulator/internal/service"
 )
@@ -723,5 +725,47 @@ func TestFastModeMultiplier(t *testing.T) {
 	}
 	if val != "2.50" {
 		t.Errorf("expected 2.50, got %s", val)
+	}
+}
+
+func TestWSManagerBroadcast(t *testing.T) {
+	manager := protocol.NewWSManager()
+
+	// Verify empty manager doesn't panic
+	manager.BroadcastToExchange(1, protocol.WSEvent{Event: "price_update", Data: "test"}, "APXT")
+	manager.SendToBank(1, protocol.WSEvent{Event: "order_fill", Data: "test"})
+
+	if manager.IsBankConnected(1) {
+		t.Error("expected no bank connected")
+	}
+}
+
+func TestWSMessageSerialization(t *testing.T) {
+	// Test request serialization
+	req := protocol.WSRequest{ID: 1, Method: "list_stocks"}
+	data, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded protocol.WSRequest
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.ID != 1 || decoded.Method != "list_stocks" {
+		t.Errorf("unexpected: %+v", decoded)
+	}
+
+	// Test event serialization
+	event := protocol.WSEvent{Event: "price_update", Data: map[string]string{"ticker": "APXT"}}
+	data, err = json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decodedEvent protocol.WSEvent
+	if err := json.Unmarshal(data, &decodedEvent); err != nil {
+		t.Fatal(err)
+	}
+	if decodedEvent.Event != "price_update" {
+		t.Errorf("expected price_update, got %s", decodedEvent.Event)
 	}
 }

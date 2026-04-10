@@ -33,6 +33,8 @@ type Config struct {
 	SeedFuturesCount int
 	SeedAgentCount   int
 	SeedHistoryDays  int
+
+	SelfBaseURL string
 }
 
 func Load() *Config {
@@ -62,6 +64,8 @@ func Load() *Config {
 		SeedFuturesCount: envOrDefaultInt("SEED_FUTURES_COUNT", 30),
 		SeedAgentCount:   envOrDefaultInt("SEED_AGENT_COUNT", 100),
 		SeedHistoryDays:  envOrDefaultInt("SEED_HISTORY_DAYS", 30),
+
+		SelfBaseURL: envOrDefault("SELF_BASE_URL", "http://localhost:9090"),
 	}
 }
 

@@ -1,0 +1,584 @@
+# Decentralized Exchange Protocol (DEP) Specification
+
+## 1. Overview
+
+The Decentralized Exchange Protocol (DEP) enables inter-exchange trading between independent market simulator instances. Each instance can act as both a **provider** (exposing its order book to external clients) and a **client** (trading on other exchanges).
+
+### Roles
+
+- **Provider:** An exchange that exposes its order book, listings, and trading endpoints via the DEP protocol. Any registered exchange in the system can serve as a provider.
+- **Client:** A system (bank, agent, or another exchange) that connects to a provider to discover stocks, place orders, and execute trades.
+
+### Base Path
+
+All protocol endpoints are scoped under:
+
+```
+/exchanges/:exchange_id/protocol/...
+```
+
+Where `exchange_id` identifies the specific simulated exchange on the provider.
+
+---
+
+## 2. Authentication
+
+All protocol requests must include the `X-Protocol-Key` header:
+
+```
+X-Protocol-Key: dep_<64_hex_characters>
+```
+
+Protocol keys are generated during exchange registration and follow the format `dep_` followed by 64 hex characters.
+
+**Obtaining a key:**
+- Banks register via `POST /api/exchanges/register-external` and receive a key automatically.
+- Admins can supply or auto-generate keys via `POST /api/admin/exchanges/add-external`.
+
+Requests without a valid key receive `401 Unauthorized`.
+
+---
+
+## 3. Protocol Endpoints
+
+### 3.1 Market Data (Read-Only)
+
+#### List Stocks
+
+```
+GET /exchanges/:exchange_id/protocol/stocks
+```
+
+Returns all stocks listed on this exchange.
+
+**Response:**
+```json
+{
+  "data": [
+    {
+      "ticker": "AAPL",
+      "name": "Apple Inc.",
+      "price": "175.50",
+      "high": "178.00",
+      "low": "174.25",
+      "volume": 52340000,
+      "change": "1.25"
+    }
+  ]
+}
+```
+
+#### Get Stock by Ticker
+
+```
+GET /exchanges/:exchange_id/protocol/stocks/:ticker
+```
+
+Returns a single stock's current data.
+
+#### List Listings
+
+```
+GET /exchanges/:exchange_id/protocol/listings
+```
+
+Returns all listings on the exchange, optionally filtered.
+
+| Parameter       | Type   | In    | Description                           |
+|-----------------|--------|-------|---------------------------------------|
+| `security_type` | string | query | Filter: stock, futures, forex, option |
+
+**Response:**
+```json
+{
+  "data": [
+    {
+      "listing_id": 1,
+      "ticker": "AAPL",
+      "security_type": "stock",
+      "price": "175.50",
+      "high": "178.00",
+      "low": "174.25",
+      "volume": 52340000,
+      "change": "1.25"
+    }
+  ]
+}
+```
+
+#### Get Order Book
+
+```
+GET /exchanges/:exchange_id/protocol/listings/:listing_id/orderbook
+```
+
+Returns aggregated bid/ask levels for a listing.
+
+**Response:**
+```json
+{
+  "data": {
+    "listing_id": 1,
+    "ticker": "AAPL",
+    "market_price": "175.50",
+    "spread": "0.10",
+    "bids": [
+      { "price": "175.40", "total_quantity": 500 }
+    ],
+    "asks": [
+      { "price": "175.50", "total_quantity": 300 }
+    ]
+  }
+}
+```
+
+#### Get Candle History
+
+```
+GET /exchanges/:exchange_id/protocol/listings/:listing_id/history
+```
+
+| Parameter  | Type   | In    | Description                          | Default     |
+|------------|--------|-------|--------------------------------------|-------------|
+| `interval` | string | query | Candle interval: 1m, 5m, 15m, 1h, 4h, 1d | 1h    |
+| `from`     | string | query | Start time (RFC3339)                 | 30 days ago |
+| `to`       | string | query | End time (RFC3339)                   | now         |
+
+**Response:**
+```json
+{
+  "data": [
+    {
+      "open": 174.0,
+      "high": 178.0,
+      "low": 173.5,
+      "close": 175.5,
+      "volume": 52340000,
+      "timestamp": "2026-01-15T14:00:00Z"
+    }
+  ]
+}
+```
+
+---
+
+### 3.2 Reservation Trading (Two-Phase)
+
+The reservation flow is a two-phase commit: **reserve** then **confirm** (or **cancel**).
+
+#### Create Reservation
+
+```
+POST /exchanges/:exchange_id/protocol/reserve
+```
+
+Atomically matches against the order book and temporarily locks the matched entries.
+
+**Request Body:**
+```json
+{
+  "ticker": "AAPL",
+  "direction": "buy",
+  "quantity": 100
+}
+```
+
+| Field       | Type   | Required | Description                |
+|-------------|--------|----------|----------------------------|
+| `ticker`    | string | yes      | Stock ticker               |
+| `direction` | string | yes      | `buy` or `sell`            |
+| `quantity`  | int    | yes      | Number of units (positive) |
+
+**Response:**
+```json
+{
+  "data": {
+    "reservation_id": 1,
+    "direction": "buy",
+    "ticker": "AAPL",
+    "listing_id": 1,
+    "quantity": 100,
+    "price": "17550.00",
+    "total_cost": "17550.00",
+    "expires_at": "2026-01-15T10:05:00Z",
+    "matches": [
+      { "price": "175.50", "quantity": 100 }
+    ]
+  }
+}
+```
+
+Reservations expire automatically after the configured TTL (default 5 minutes). Expired reservations release all locked order book entries.
+
+#### Get Reservation
+
+```
+GET /exchanges/:exchange_id/protocol/reserve/:id
+```
+
+**Response:**
+```json
+{
+  "data": {
+    "reservation": {
+      "id": 1,
+      "bank_id": 1,
+      "listing_id": 1,
+      "direction": "buy",
+      "total_quantity": 100,
+      "total_price": "17550.00",
+      "status": "pending",
+      "expires_at": "2026-01-15T10:05:00Z",
+      "created_at": "2026-01-15T10:00:00Z"
+    },
+    "matches": [
+      { "entry_id": 42, "price": "175.50", "quantity": 100 }
+    ]
+  }
+}
+```
+
+#### Confirm Reservation
+
+```
+POST /exchanges/:exchange_id/protocol/reserve/:id/confirm
+```
+
+Executes the reserved trades. Triggers the settlement saga.
+
+**Request Body:**
+```json
+{
+  "callback_url": "https://my-exchange.example.com/protocol"
+}
+```
+
+**Response:**
+```json
+{
+  "data": {
+    "status": "confirmed",
+    "settlement": "in_progress"
+  }
+}
+```
+
+#### Cancel Reservation
+
+```
+POST /exchanges/:exchange_id/protocol/reserve/:id/cancel
+```
+
+Releases all locked order book entries back to active status.
+
+**Response:**
+```json
+{
+  "data": {
+    "status": "cancelled"
+  }
+}
+```
+
+---
+
+### 3.3 Order-Based Trading
+
+For long-lived orders that participate in the order book.
+
+#### Place Order
+
+```
+POST /exchanges/:exchange_id/protocol/orders
+```
+
+**Request Body:**
+```json
+{
+  "ticker": "AAPL",
+  "direction": "buy",
+  "order_type": "limit",
+  "quantity": 50,
+  "limit_value": "175.00",
+  "stop_value": null,
+  "all_or_none": false,
+  "callback_url": "https://my-exchange.example.com/protocol"
+}
+```
+
+| Field          | Type    | Required                         | Description                              |
+|----------------|---------|----------------------------------|------------------------------------------|
+| `ticker`       | string  | yes                              | Stock ticker                             |
+| `direction`    | string  | yes                              | `buy` or `sell`                          |
+| `order_type`   | string  | yes                              | `market`, `limit`, `stop`, `stop_limit`  |
+| `quantity`     | int     | yes                              | Number of units (positive)               |
+| `limit_value`  | decimal | yes for `limit`, `stop_limit`    | Limit price                              |
+| `stop_value`   | decimal | yes for `stop`, `stop_limit`     | Stop trigger price                       |
+| `all_or_none`  | bool    | no                               | Fill entirely or not at all              |
+| `callback_url` | string  | no                               | URL for fill webhooks                    |
+
+**Response:** `201 Created`
+```json
+{
+  "data": {
+    "order_id": 1,
+    "status": "active",
+    "direction": "buy",
+    "order_type": "limit",
+    "ticker": "AAPL",
+    "listing_id": 1,
+    "quantity": 50,
+    "filled_quantity": 0,
+    "remaining_quantity": 50,
+    "limit_value": "175.00",
+    "fills": [],
+    "total_filled_cost": "0.00"
+  }
+}
+```
+
+#### Get Order
+
+```
+GET /exchanges/:exchange_id/protocol/orders/:id
+```
+
+Returns current order status and fill history.
+
+#### Cancel Order
+
+```
+DELETE /exchanges/:exchange_id/protocol/orders/:id
+```
+
+**Response:**
+```json
+{
+  "data": {
+    "status": "cancelled"
+  }
+}
+```
+
+---
+
+### 3.4 Settlement Callbacks
+
+These endpoints are called by the provider on the client's `callback_url` during settlement.
+
+#### Receive Stock Delivery
+
+```
+POST /protocol/receive-stock
+```
+
+Called by the provider to deliver stock to the buyer.
+
+**Request Body:**
+```json
+{
+  "reservation_id": 1,
+  "order_id": null,
+  "ticker": "AAPL",
+  "quantity": 100,
+  "price": "175.50",
+  "total_cost": "17550.00",
+  "type": "delivery"
+}
+```
+
+`type` is either `delivery` (normal) or `reversal` (compensation).
+
+**Response:**
+```json
+{
+  "data": {
+    "status": "accepted"
+  }
+}
+```
+
+#### Receive Payment
+
+```
+POST /protocol/receive-payment
+```
+
+Called by the provider to send payment to the seller.
+
+**Request Body:**
+```json
+{
+  "reservation_id": 1,
+  "order_id": null,
+  "amount": "17550.00",
+  "currency": "USD",
+  "type": "payment"
+}
+```
+
+`type` is either `payment` (normal) or `reversal` (compensation).
+
+**Response:**
+```json
+{
+  "data": {
+    "status": "accepted"
+  }
+}
+```
+
+#### Order Fill Webhook
+
+```
+POST /protocol/webhook/order-fill
+```
+
+Fired when a standing order receives a fill. Best-effort delivery.
+
+**Request Body:**
+```json
+{
+  "order_id": 1,
+  "fill": {
+    "price": "175.50",
+    "quantity": 10,
+    "total_cost": "1755.00",
+    "filled_at": "2026-01-15T14:30:00Z"
+  },
+  "order_status": "partial",
+  "filled_quantity": 10,
+  "remaining_quantity": 40
+}
+```
+
+---
+
+## 4. Settlement Saga
+
+When a reservation is confirmed, the provider initiates a settlement saga to transfer assets between exchanges.
+
+### Buy Settlement Flow
+
+1. Client confirms reservation on provider
+2. Provider creates a settlement record (`status: confirming`)
+3. Provider delivers stock to client via `POST /protocol/receive-stock` (`type: delivery`)
+4. Settlement moves to `stock_delivered`
+5. Client sends payment to provider via `POST /protocol/receive-payment` (`type: payment`)
+6. Settlement moves to `settled`
+
+### Sell Settlement Flow
+
+1. Client confirms sell reservation on provider
+2. Provider sends payment to client via `POST /protocol/receive-payment` (`type: payment`)
+3. Settlement moves to `settled`
+
+### Compensation (Failure Recovery)
+
+If settlement fails at any step:
+
+- If stock was already delivered, the provider sends a `POST /protocol/receive-stock` with `type: reversal`
+- If payment was already sent, the provider sends a `POST /protocol/receive-payment` with `type: reversal`
+- Settlement status moves to `settlement_failed`
+
+### Settlement States
+
+| Status              | Description                                     |
+|---------------------|-------------------------------------------------|
+| `confirming`        | Settlement created, processing started          |
+| `stock_delivered`   | Stock delivered, awaiting payment               |
+| `settled`           | Both sides fulfilled, trade complete            |
+| `settlement_failed` | Settlement failed, compensation applied if needed |
+
+---
+
+## 5. Error Codes
+
+All errors follow the standard envelope:
+
+```json
+{
+  "error": {
+    "code": "error_code",
+    "message": "Human-readable description"
+  }
+}
+```
+
+| Code                | HTTP Status | Description                                    |
+|---------------------|-------------|------------------------------------------------|
+| `validation_error`  | 400         | Invalid request parameters                     |
+| `not_found`         | 404         | Stock, listing, order, or reservation not found |
+| `reserve_failed`    | 400         | Reservation could not be created (e.g., insufficient liquidity) |
+| `confirm_failed`    | 400         | Reservation could not be confirmed             |
+| `cancel_failed`     | 400         | Reservation or order could not be cancelled    |
+| `order_failed`      | 400         | Order could not be placed                      |
+| `unauthorized`      | 401         | Missing or invalid X-Protocol-Key              |
+| `internal_error`    | 500         | Server-side error                              |
+
+---
+
+## 6. Example Flows
+
+### Example 1: Buy Stock via Reservation
+
+A client (Bank B) wants to buy 50 shares of AAPL on Exchange 1.
+
+```
+1. GET  /exchanges/1/protocol/stocks
+   <- List of available stocks with prices
+
+2. POST /exchanges/1/protocol/reserve
+   -> { "ticker": "AAPL", "direction": "buy", "quantity": 50 }
+   <- { "reservation_id": 7, "total_cost": "8775.00", "expires_at": "..." }
+
+3. POST /exchanges/1/protocol/reserve/7/confirm
+   -> { "callback_url": "https://bank-b.example.com/protocol" }
+   <- { "status": "confirmed", "settlement": "in_progress" }
+
+4. Provider calls POST https://bank-b.example.com/protocol/receive-stock
+   -> { "ticker": "AAPL", "quantity": 50, "price": "175.50", "type": "delivery" }
+
+5. Bank B calls POST /exchanges/1/protocol/receive-payment
+   -> { "amount": "8775.00", "currency": "USD", "type": "payment" }
+```
+
+### Example 2: Place a Limit Order
+
+A client wants to place a standing buy order that stays on the book.
+
+```
+1. POST /exchanges/1/protocol/orders
+   -> {
+        "ticker": "AAPL",
+        "direction": "buy",
+        "order_type": "limit",
+        "quantity": 100,
+        "limit_value": "170.00",
+        "callback_url": "https://bank-b.example.com/protocol"
+      }
+   <- { "order_id": 12, "status": "active", "filled_quantity": 0 }
+
+2. GET /exchanges/1/protocol/orders/12
+   <- { "order_id": 12, "status": "active", "filled_quantity": 0 }
+
+   (When a fill occurs, provider fires webhook to callback_url)
+
+3. DELETE /exchanges/1/protocol/orders/12
+   <- { "status": "cancelled" }
+```
+
+### Example 3: Cancel a Reservation
+
+If the client decides not to proceed after reserving:
+
+```
+1. POST /exchanges/1/protocol/reserve
+   -> { "ticker": "AAPL", "direction": "buy", "quantity": 50 }
+   <- { "reservation_id": 8, ... }
+
+2. POST /exchanges/1/protocol/reserve/8/cancel
+   <- { "status": "cancelled" }
+```
+
+All locked order book entries are released back to the active pool.

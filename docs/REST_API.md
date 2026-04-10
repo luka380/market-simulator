@@ -1,5 +1,7 @@
 # Market Simulator REST API
 
+> **Note:** Trading endpoints (reserve/confirm, orders) have moved to the Protocol API at `/exchanges/:exchange_id/protocol/...`. This document covers the read-only Data API and admin endpoints. See `docs/PROTOCOL.md` for the trading protocol specification.
+
 Base URL: `/api`
 
 ## Authentication
@@ -157,6 +159,121 @@ GET /api/market/exchanges/:id/listings
 | `per_page`      | int    | query | Items per page                        | 20      |
 
 **Response:** Paginated array of Listing objects.
+
+---
+
+## Exchange Discovery & Registration
+
+### Discover All Exchanges
+
+```
+GET /api/exchanges
+```
+
+**Auth:** Required
+
+Returns a unified list of simulated (internal) and external exchanges.
+
+| Parameter | Type   | In    | Description                                      | Default |
+|-----------|--------|-------|--------------------------------------------------|---------|
+| `source`  | string | query | Filter: `simulated`, `external`, `bank`, `manual` | —       |
+
+**Response:**
+```json
+{
+  "data": [
+    {
+      "id": "sim-1",
+      "name": "New York Stock Exchange",
+      "url": "http://localhost:8080/exchanges/1/protocol",
+      "source": "simulated"
+    },
+    {
+      "id": "ext-1",
+      "name": "Partner Bank Exchange",
+      "url": "https://partner.example.com/protocol",
+      "source": "bank"
+    }
+  ]
+}
+```
+
+### Register External Exchange
+
+```
+POST /api/exchanges/register-external
+```
+
+**Auth:** Required (bank API key)
+
+Registers an external exchange from a bank. A protocol key is auto-generated.
+
+**Request Body:**
+```json
+{
+  "name": "Partner Bank Exchange",
+  "base_url": "https://partner.example.com/protocol"
+}
+```
+
+**Response:** `201 Created`
+```json
+{
+  "data": {
+    "id": 1,
+    "name": "Partner Bank Exchange",
+    "base_url": "https://partner.example.com/protocol",
+    "source": "bank",
+    "bank_id": 3,
+    "protocol_key": "dep_abc123...",
+    "active": true,
+    "created_at": "2026-01-15T10:00:00Z",
+    "updated_at": "2026-01-15T10:00:00Z"
+  }
+}
+```
+
+### Admin Add External Exchange
+
+```
+POST /api/admin/exchanges/add-external
+```
+
+**Auth:** Required
+
+Manually registers an external exchange (admin use). A protocol key can be supplied or auto-generated.
+
+**Request Body:**
+```json
+{
+  "name": "Faculty Team B Exchange",
+  "base_url": "https://team-b.example.com/protocol",
+  "protocol_key": "dep_optional_custom_key"
+}
+```
+
+**Response:** `201 Created` (same shape as Register External Exchange)
+
+### Deactivate External Exchange
+
+```
+DELETE /api/exchanges/external/:id
+```
+
+**Auth:** Required
+
+| Parameter | Type | In   | Description          |
+|-----------|------|------|----------------------|
+| `id`      | uint | path | External exchange ID |
+
+**Response:**
+```json
+{
+  "data": {
+    "status": "deactivated"
+  }
+}
+```
 
 ---
 

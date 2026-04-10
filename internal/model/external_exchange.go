@@ -11,6 +11,7 @@ type ExternalExchange struct {
 	Bank        *Bank     `gorm:"foreignKey:BankID" json:"-"`
 	ProtocolKey string    `gorm:"not null" json:"protocol_key,omitempty"`
 	Active      bool      `gorm:"not null;default:true" json:"active"`
+	WebSocketURL *string   `gorm:"" json:"websocket_url,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }

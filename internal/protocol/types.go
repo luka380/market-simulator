@@ -1,0 +1,142 @@
+package protocol
+
+import (
+	"time"
+
+	"github.com/shopspring/decimal"
+)
+
+type ProtocolStock struct {
+	Ticker string          `json:"ticker"`
+	Name   string          `json:"name"`
+	Price  decimal.Decimal `json:"price"`
+	High   decimal.Decimal `json:"high"`
+	Low    decimal.Decimal `json:"low"`
+	Volume int64           `json:"volume"`
+	Change decimal.Decimal `json:"change"`
+}
+
+type ProtocolListing struct {
+	ListingID    uint64          `json:"listing_id"`
+	Ticker       string          `json:"ticker"`
+	SecurityType string          `json:"security_type"`
+	Price        decimal.Decimal `json:"price"`
+	High         decimal.Decimal `json:"high"`
+	Low          decimal.Decimal `json:"low"`
+	Volume       int64           `json:"volume"`
+	Change       decimal.Decimal `json:"change"`
+}
+
+type OrderBookLevel struct {
+	Price         decimal.Decimal `json:"price"`
+	TotalQuantity int64           `json:"total_quantity"`
+}
+
+type OrderBookResponse struct {
+	ListingID   uint64           `json:"listing_id"`
+	Ticker      string           `json:"ticker"`
+	MarketPrice decimal.Decimal  `json:"market_price"`
+	Spread      decimal.Decimal  `json:"spread"`
+	Bids        []OrderBookLevel `json:"bids"`
+	Asks        []OrderBookLevel `json:"asks"`
+}
+
+type CandlePoint struct {
+	Open      float64   `json:"open"`
+	High      float64   `json:"high"`
+	Low       float64   `json:"low"`
+	Close     float64   `json:"close"`
+	Volume    int64     `json:"volume"`
+	Timestamp time.Time `json:"timestamp"`
+}
+
+type ReserveRequest struct {
+	Ticker    string `json:"ticker" binding:"required"`
+	Direction string `json:"direction" binding:"required"`
+	Quantity  int64  `json:"quantity" binding:"required"`
+}
+
+type ReserveMatch struct {
+	Price    decimal.Decimal `json:"price"`
+	Quantity int64           `json:"quantity"`
+}
+
+type ReserveResponse struct {
+	ReservationID uint64          `json:"reservation_id"`
+	Direction     string          `json:"direction"`
+	Ticker        string          `json:"ticker"`
+	ListingID     uint64          `json:"listing_id"`
+	Quantity      int64           `json:"quantity"`
+	Price         decimal.Decimal `json:"price"`
+	TotalCost     decimal.Decimal `json:"total_cost"`
+	ExpiresAt     time.Time       `json:"expires_at"`
+	Matches       []ReserveMatch  `json:"matches"`
+}
+
+type ConfirmRequest struct {
+	CallbackURL string `json:"callback_url" binding:"required"`
+}
+
+type OrderRequest struct {
+	Ticker      string           `json:"ticker" binding:"required"`
+	Direction   string           `json:"direction" binding:"required"`
+	OrderType   string           `json:"order_type" binding:"required"`
+	Quantity    int64            `json:"quantity" binding:"required"`
+	LimitValue  *decimal.Decimal `json:"limit_value"`
+	StopValue   *decimal.Decimal `json:"stop_value"`
+	AllOrNone   bool             `json:"all_or_none"`
+	CallbackURL string           `json:"callback_url"`
+}
+
+type OrderFill struct {
+	Price     decimal.Decimal `json:"price"`
+	Quantity  int64           `json:"quantity"`
+	TotalCost decimal.Decimal `json:"total_cost"`
+	FilledAt  time.Time       `json:"filled_at"`
+}
+
+type OrderResponse struct {
+	OrderID           uint64           `json:"order_id"`
+	Status            string           `json:"status"`
+	Direction         string           `json:"direction"`
+	OrderType         string           `json:"order_type"`
+	Ticker            string           `json:"ticker"`
+	ListingID         uint64           `json:"listing_id"`
+	Quantity          int64            `json:"quantity"`
+	FilledQuantity    int64            `json:"filled_quantity"`
+	RemainingQuantity int64            `json:"remaining_quantity"`
+	LimitValue        *decimal.Decimal `json:"limit_value,omitempty"`
+	StopValue         *decimal.Decimal `json:"stop_value,omitempty"`
+	Fills             []OrderFill      `json:"fills"`
+	TotalFilledCost   string           `json:"total_filled_cost"`
+}
+
+type ReceiveStockRequest struct {
+	ReservationID *uint64         `json:"reservation_id"`
+	OrderID       *uint64         `json:"order_id"`
+	Ticker        string          `json:"ticker" binding:"required"`
+	Quantity      int64           `json:"quantity" binding:"required"`
+	Price         decimal.Decimal `json:"price" binding:"required"`
+	TotalCost     decimal.Decimal `json:"total_cost" binding:"required"`
+	Type          string          `json:"type" binding:"required"`
+}
+
+type ReceivePaymentRequest struct {
+	ReservationID *uint64         `json:"reservation_id"`
+	OrderID       *uint64         `json:"order_id"`
+	Amount        decimal.Decimal `json:"amount" binding:"required"`
+	Currency      string          `json:"currency" binding:"required"`
+	Type          string          `json:"type" binding:"required"`
+}
+
+type SettlementResponse struct {
+	Status string `json:"status"`
+}
+
+type OrderFillWebhook struct {
+	OrderID           uint64    `json:"order_id"`
+	Fill              OrderFill `json:"fill"`
+	OrderStatus       string    `json:"order_status"`
+	FilledQuantity    int64     `json:"filled_quantity"`
+	RemainingQuantity int64     `json:"remaining_quantity"`
+}

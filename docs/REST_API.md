@@ -869,3 +869,67 @@ POST /api/admin/fast-mode
   }
 }
 ```
+
+### Get Agent External Trading
+
+```
+GET /api/admin/agent-external-trading
+```
+
+**Auth:** Required
+
+**Response:**
+```json
+{
+  "data": {
+    "buy_enabled": false,
+    "sell_enabled": false
+  }
+}
+```
+
+### Set Agent External Trading
+
+```
+POST /api/admin/agent-external-trading
+```
+
+**Auth:** Required
+
+**Request Body:**
+```json
+{
+  "buy_enabled": true,
+  "sell_enabled": false
+}
+```
+
+**Response:**
+```json
+{
+  "data": {
+    "buy_enabled": true,
+    "sell_enabled": false
+  }
+}
+```
+
+### Conservation Audit
+
+```
+GET /api/admin/conservation-check
+```
+
+**Auth:** Required
+
+**Response:**
+```json
+{
+  "data": {
+    "total_agent_cash": "150000000.00",
+    "total_locked_cash": "2340000.00",
+    "total_available_cash": "147660000.00",
+    "conservation_ok": true
+  }
+}
+```

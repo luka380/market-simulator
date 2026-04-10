@@ -28,6 +28,8 @@ type SimulationLoop struct {
 	settingRepo      *repository.SystemSettingRepository
 	priceWriter      *PriceWriter
 	agents           map[string]Agent            // archetype → Agent implementation
+	wsManager        *protocol.WSManager
+	stockRepo        *repository.StockRepository
 	tickInterval     time.Duration
 	priceTicks       map[uint64][]decimal.Decimal // listingID → last N prices
 	lastSnapshotDate time.Time
@@ -46,6 +48,8 @@ func NewSimulationLoop(
 	priceWriter *PriceWriter,
 	agents map[string]Agent,
 	tickInterval time.Duration,
+	wsManager *protocol.WSManager,
+	stockRepo *repository.StockRepository,
 ) *SimulationLoop {
 	return &SimulationLoop{
 		engine:         engine,
@@ -60,6 +64,8 @@ func NewSimulationLoop(
 		priceWriter:    priceWriter,
 		agents:         agents,
 		tickInterval:   tickInterval,
+		wsManager:      wsManager,
+		stockRepo:      stockRepo,
 		priceTicks:     make(map[uint64][]decimal.Decimal),
 	}
 }
@@ -225,6 +231,33 @@ func (s *SimulationLoop) tick(ctx context.Context) {
 
 				// Check if any bank orders got filled
 				s.checkBankOrderFills(&trade)
+
+				// Broadcast events via WebSocket
+				if s.wsManager != nil {
+					tradeListing, _ := s.listingRepo.GetByID(trade.ListingID)
+					ticker := ""
+					if tradeListing != nil && tradeListing.SecurityType == "stock" {
+						if st, err := s.stockRepo.GetByID(tradeListing.SecurityID); err == nil {
+							ticker = st.Ticker
+						}
+					}
+					if tradeListing != nil {
+						s.wsManager.BroadcastToExchange(tradeListing.ExchangeID, protocol.WSEvent{
+							Event: "trade",
+							Data: map[string]interface{}{
+								"listing_id": trade.ListingID, "ticker": ticker,
+								"price": trade.Price, "quantity": trade.Quantity,
+								"executed_at": trade.ExecutedAt,
+							},
+						}, ticker)
+						s.wsManager.BroadcastToExchange(tradeListing.ExchangeID, protocol.WSEvent{
+							Event: "price_update",
+							Data: map[string]interface{}{
+								"listing_id": trade.ListingID, "ticker": ticker, "price": trade.Price,
+							},
+						}, ticker)
+					}
+				}
 			}
 		}
 	}
@@ -421,4 +454,20 @@ func (s *SimulationLoop) recordBankFillIfNeeded(trade *model.Trade, entryID uint
 		bankOrder.Status = "partial"
 	}
 	_ = s.bankOrderRepo.Update(bankOrder)
+
+	if s.wsManager != nil {
+		s.wsManager.SendToBank(bankOrder.BankID, protocol.WSEvent{
+			Event: "order_fill",
+			Data: map[string]interface{}{
+				"order_id": bankOrder.ID,
+				"fill": map[string]interface{}{
+					"price": trade.Price, "quantity": trade.Quantity,
+					"total_cost": cost, "filled_at": trade.ExecutedAt,
+				},
+				"order_status":       bankOrder.Status,
+				"filled_quantity":    bankOrder.FilledQuantity,
+				"remaining_quantity": bankOrder.Quantity - bankOrder.FilledQuantity,
+			},
+		})
+	}
 }

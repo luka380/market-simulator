@@ -60,6 +60,15 @@ func main() {
 	}
 	log.Println("database migrated")
 
+	// Drop the exchange_id column from stocks if it exists (multi-exchange migration)
+	if db.Migrator().HasColumn(&model.Stock{}, "exchange_id") {
+		if err := db.Migrator().DropColumn(&model.Stock{}, "exchange_id"); err != nil {
+			log.Printf("WARNING: could not drop exchange_id from stocks: %v", err)
+		} else {
+			log.Println("migrated: dropped exchange_id from stocks table")
+		}
+	}
+
 	// Seed exchanges
 	count, err := seed.LoadExchangesFromCSV(db, "data/ISO10383_MIC.csv")
 	if err != nil {
@@ -165,7 +174,7 @@ func main() {
 	_ = redisCache // will be used by listing service and simulation loop
 
 	// Services
-	exchangeSvc := service.NewExchangeService(exchangeRepo)
+	exchangeSvc := service.NewExchangeService(exchangeRepo, listingRepo)
 	securitySvc := service.NewSecurityService(stockRepo, futuresRepo, forexRepo, optionRepo, listingRepo)
 	listingSvc := service.NewListingService(listingRepo)
 	resTTL := time.Duration(cfg.ReservationTTLSeconds) * time.Second
@@ -211,7 +220,7 @@ func main() {
 		"trend_follower": &simulation.TrendFollowerAgent{},
 	}
 	tickInterval := time.Duration(cfg.SimulationTickSeconds) * time.Second
-	simLoop := simulation.NewSimulationLoop(engine, db, agentRepo, listingRepo, obRepo, bankOrderRepo, dailyPriceRepo, priceWriter, agentImpls, tickInterval)
+	simLoop := simulation.NewSimulationLoop(engine, db, agentRepo, listingRepo, exchangeRepo, obRepo, bankOrderRepo, dailyPriceRepo, settingRepo, priceWriter, agentImpls, tickInterval)
 	go simLoop.Start(ctx)
 
 	// Start server in goroutine

@@ -42,11 +42,7 @@ func (s *SecurityService) GetStockListings(ticker string) ([]model.Listing, erro
 	if err != nil {
 		return nil, err
 	}
-	listing, err := s.listingRepo.FindBySecurityAndExchange(stock.ID, "stock", stock.ExchangeID)
-	if err != nil {
-		return nil, err
-	}
-	return []model.Listing{*listing}, nil
+	return s.listingRepo.ListBySecurityID(stock.ID, "stock")
 }
 
 func (s *SecurityService) ListFutures(page, perPage int) ([]model.FuturesContract, int64, error) {

@@ -69,6 +69,12 @@ func (r *ListingRepository) UpdatePrice(listing *model.Listing, price, high, low
 	return r.db.Save(listing).Error
 }
 
+func (r *ListingRepository) ListBySecurityID(securityID uint64, securityType string) ([]model.Listing, error) {
+	var listings []model.Listing
+	err := r.db.Where("security_id = ? AND security_type = ?", securityID, securityType).Find(&listings).Error
+	return listings, err
+}
+
 func (r *ListingRepository) GetDailyPrices(listingID uint64, days int) ([]model.ListingDailyPrice, error) {
 	var prices []model.ListingDailyPrice
 	err := r.db.Where("listing_id = ?", listingID).Order("date DESC").Limit(days).Find(&prices).Error

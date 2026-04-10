@@ -217,10 +217,8 @@ func (s *SimulationLoop) tick(ctx context.Context) {
 
 			totalTrades += len(trades)
 
-			// Process trades: update agent holdings and cash
+			// Process trades
 			for _, trade := range trades {
-				s.processAgentTrade(&agent, &trade, direction)
-
 				// Update listing price
 				_ = s.engine.UpdateListingPrice(trade.ListingID, trade.Price, trade.Quantity)
 
@@ -258,6 +256,9 @@ func (s *SimulationLoop) tick(ctx context.Context) {
 		log.Printf("tick: processed %d agents, %d trades", selectedCount, totalTrades)
 	}
 
+	// Cleanup stale agent orders
+	s.cleanupStaleAgentOrders(5 * time.Minute)
+
 	// Check for daily snapshot
 	today := time.Now().UTC().Truncate(24 * time.Hour)
 	if s.lastSnapshotDate.Before(today) {
@@ -293,48 +294,27 @@ func (s *SimulationLoop) takeDailySnapshot(date time.Time) {
 	log.Printf("daily snapshot: recorded %d listing prices for %s", count, date.Format("2006-01-02"))
 }
 
-// processAgentTrade updates agent cash and holdings after a trade
-func (s *SimulationLoop) processAgentTrade(agent *model.SimAgent, trade *model.Trade, direction string) {
-	cost := trade.Price.Mul(decimal.NewFromInt(trade.Quantity))
-
-	if direction == "bid" {
-		// Bought: reduce cash, increase holdings
-		newCash := agent.CashBalance.Sub(cost)
-		_ = s.agentRepo.UpdateCash(agent.ID, newCash)
-		agent.CashBalance = newCash
-
-		holding, err := s.agentRepo.GetHolding(agent.ID, trade.ListingID)
-		if err != nil {
-			// New holding
-			_ = s.agentRepo.UpsertHolding(&model.SimAgentHolding{
-				AgentID:     agent.ID,
-				ListingID:   trade.ListingID,
-				Quantity:    trade.Quantity,
-				AvgBuyPrice: trade.Price,
-			})
-		} else {
-			// Update existing
-			totalCost := holding.AvgBuyPrice.Mul(decimal.NewFromInt(holding.Quantity)).Add(cost)
-			newQty := holding.Quantity + trade.Quantity
-			holding.Quantity = newQty
-			holding.AvgBuyPrice = totalCost.Div(decimal.NewFromInt(newQty))
-			_ = s.agentRepo.UpsertHolding(holding)
-		}
-	} else {
-		// Sold: increase cash, decrease holdings
-		newCash := agent.CashBalance.Add(cost)
-		_ = s.agentRepo.UpdateCash(agent.ID, newCash)
-		agent.CashBalance = newCash
-
-		holding, err := s.agentRepo.GetHolding(agent.ID, trade.ListingID)
-		if err == nil && holding != nil {
-			holding.Quantity -= trade.Quantity
-			if holding.Quantity <= 0 {
-				holding.Quantity = 0
+// cleanupStaleAgentOrders cancels agent orders older than ttl and unlocks their reserved funds.
+func (s *SimulationLoop) cleanupStaleAgentOrders(ttl time.Duration) {
+	cutoff := time.Now().Add(-ttl)
+	var staleOrders []model.OrderBookEntry
+	s.db.Where("agent_id IS NOT NULL AND status = 'active' AND created_at < ?", cutoff).Find(&staleOrders)
+	if len(staleOrders) == 0 {
+		return
+	}
+	for _, order := range staleOrders {
+		err := s.db.Transaction(func(tx *gorm.DB) error {
+			if err := s.engine.UnlockAgentOrder(tx, &order); err != nil {
+				return err
 			}
-			_ = s.agentRepo.UpsertHolding(holding)
+			order.Status = "cancelled"
+			return tx.Save(&order).Error
+		})
+		if err != nil {
+			log.Printf("WARN: cleanup stale order %d: %v", order.ID, err)
 		}
 	}
+	log.Printf("cleaned up %d stale agent orders", len(staleOrders))
 }
 
 // checkBankOrderFills checks if a trade filled any bank orders and records fills

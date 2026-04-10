@@ -11,6 +11,17 @@ import (
 	"gorm.io/gorm"
 )
 
+type cashLockEntry struct {
+	agentID uint64
+	amount  decimal.Decimal
+}
+
+type holdingLockEntry struct {
+	agentID   uint64
+	listingID uint64
+	qty       int64
+}
+
 // SeedOrderBooks seeds initial order book depth by having agents place resting
 // limit orders directly into the DB. It must be called AFTER agents and listings
 // are seeded.
@@ -47,6 +58,21 @@ func SeedOrderBooks(db *gorm.DB, _ *orderbook.Engine) error {
 		return fmt.Errorf("orderbook seeder: no listings found; seed listings first")
 	}
 
+	// Load all holdings into a map for tracking available quantities.
+	var allHoldings []model.SimAgentHolding
+	db.Find(&allHoldings)
+	// holdingAvail tracks remaining available quantity per agent+listing
+	holdingAvail := make(map[holdingKey]int64)
+	for _, h := range allHoldings {
+		holdingAvail[holdingKey{h.AgentID, h.ListingID}] = h.AvailableQuantity()
+	}
+
+	// Track available cash per agent (start from CashBalance).
+	availCash := make(map[uint64]decimal.Decimal)
+	for _, a := range agents {
+		availCash[a.ID] = a.CashBalance
+	}
+
 	// Group agents by archetype.
 	byArchetype := make(map[string][]model.SimAgent)
 	for _, a := range agents {
@@ -59,6 +85,8 @@ func SeedOrderBooks(db *gorm.DB, _ *orderbook.Engine) error {
 
 	now := time.Now().UTC()
 	var entries []model.OrderBookEntry
+	var cashLocks []cashLockEntry
+	var holdingLocks []holdingLockEntry
 
 	// --- Market makers: post both a bid and an ask for ~50 random listings each ---
 	for _, agent := range byArchetype["market_maker"] {
@@ -85,6 +113,24 @@ func SeedOrderBooks(db *gorm.DB, _ *orderbook.Engine) error {
 
 			// Quantity: 10-50 units.
 			qty := int64(10 + rng.Intn(41))
+
+			// Check and deduct available cash for bid
+			bidCost := bidPrice.Mul(decimal.NewFromInt(qty))
+			if availCash[agentID].LessThan(bidCost) {
+				continue
+			}
+
+			// Check and deduct available holdings for ask
+			hk := holdingKey{agentID, listing.ID}
+			if holdingAvail[hk] < qty {
+				continue
+			}
+
+			availCash[agentID] = availCash[agentID].Sub(bidCost)
+			holdingAvail[hk] -= qty
+
+			cashLocks = append(cashLocks, cashLockEntry{agentID: agentID, amount: bidCost})
+			holdingLocks = append(holdingLocks, holdingLockEntry{agentID: agentID, listingID: listing.ID, qty: qty})
 
 			aid := agentID
 			entries = append(entries,
@@ -117,13 +163,22 @@ func SeedOrderBooks(db *gorm.DB, _ *orderbook.Engine) error {
 	}
 
 	// --- Day traders: ~10 listings, 30% bid chance, 20% ask chance, qty 5-20 ---
-	entries = append(entries, seedNonMakerAgents(rng, byArchetype["day_trader"], listings, 10, 5, 15, now)...)
+	nonMakerEntries, nonMakerCL, nonMakerHL := seedNonMakerAgentsWithLocks(rng, byArchetype["day_trader"], listings, 10, 5, 15, now, availCash, holdingAvail)
+	entries = append(entries, nonMakerEntries...)
+	cashLocks = append(cashLocks, nonMakerCL...)
+	holdingLocks = append(holdingLocks, nonMakerHL...)
 
 	// --- Institutional: ~20 listings, 30% bid chance, 20% ask chance, qty 50-200 ---
-	entries = append(entries, seedNonMakerAgents(rng, byArchetype["institutional"], listings, 20, 50, 150, now)...)
+	nonMakerEntries, nonMakerCL, nonMakerHL = seedNonMakerAgentsWithLocks(rng, byArchetype["institutional"], listings, 20, 50, 150, now, availCash, holdingAvail)
+	entries = append(entries, nonMakerEntries...)
+	cashLocks = append(cashLocks, nonMakerCL...)
+	holdingLocks = append(holdingLocks, nonMakerHL...)
 
 	// --- Trend followers: ~30 listings, 30% bid chance, 20% ask chance, qty 10-50 ---
-	entries = append(entries, seedNonMakerAgents(rng, byArchetype["trend_follower"], listings, 30, 10, 40, now)...)
+	nonMakerEntries, nonMakerCL, nonMakerHL = seedNonMakerAgentsWithLocks(rng, byArchetype["trend_follower"], listings, 30, 10, 40, now, availCash, holdingAvail)
+	entries = append(entries, nonMakerEntries...)
+	cashLocks = append(cashLocks, nonMakerCL...)
+	holdingLocks = append(holdingLocks, nonMakerHL...)
 
 	if len(entries) == 0 {
 		return nil
@@ -134,16 +189,37 @@ func SeedOrderBooks(db *gorm.DB, _ *orderbook.Engine) error {
 		return fmt.Errorf("orderbook seeder: batch insert: %w", err)
 	}
 
+	// Apply cash locks
+	cashByAgent := make(map[uint64]decimal.Decimal)
+	for _, cl := range cashLocks {
+		cashByAgent[cl.agentID] = cashByAgent[cl.agentID].Add(cl.amount)
+	}
+	for agentID, totalLock := range cashByAgent {
+		db.Model(&model.SimAgent{}).Where("id = ?", agentID).Update("locked_cash", totalLock)
+	}
+
+	// Apply holding locks
+	for _, hl := range holdingLocks {
+		db.Model(&model.SimAgentHolding{}).Where("agent_id = ? AND listing_id = ?", hl.agentID, hl.listingID).
+			Update("locked_quantity", gorm.Expr("locked_quantity + ?", hl.qty))
+	}
+
 	return nil
 }
 
-// seedNonMakerAgents generates resting limit orders for non-market-maker agents.
+type holdingKey struct {
+	agentID   uint64
+	listingID uint64
+}
+
+// seedNonMakerAgentsWithLocks generates resting limit orders for non-market-maker agents
+// while tracking cash and holding availability.
 // Each agent picks up to maxListings random listings. For each:
 //   - 30% chance of posting a bid 0.5-2% below market price
 //   - 20% chance of posting an ask 0.5-2% above market price
 //
 // Quantity is uniformly random in [minQty, minQty+qtyRange].
-func seedNonMakerAgents(
+func seedNonMakerAgentsWithLocks(
 	rng *rand.Rand,
 	agents []model.SimAgent,
 	listings []model.Listing,
@@ -151,9 +227,11 @@ func seedNonMakerAgents(
 	minQty int,
 	qtyRange int,
 	now time.Time,
-) []model.OrderBookEntry {
+	availCash map[uint64]decimal.Decimal,
+	holdingAvail map[holdingKey]int64,
+) ([]model.OrderBookEntry, []cashLockEntry, []holdingLockEntry) {
 	if len(agents) == 0 || len(listings) == 0 {
-		return nil
+		return nil, nil, nil
 	}
 
 	n := maxListings
@@ -162,6 +240,9 @@ func seedNonMakerAgents(
 	}
 
 	var entries []model.OrderBookEntry
+	var cashLocks []cashLockEntry
+	var holdingLocks []holdingLockEntry
+
 	for _, agent := range agents {
 		agentID := agent.ID
 		indices := rng.Perm(len(listings))[:n]
@@ -178,41 +259,51 @@ func seedNonMakerAgents(
 			if rng.Float64() < 0.30 {
 				offset := 0.005 + rng.Float64()*0.015
 				bidPrice := listing.Price.Mul(decimal.NewFromFloat(1 - offset))
-				aid := agentID
-				entries = append(entries, model.OrderBookEntry{
-					ListingID:         listing.ID,
-					Direction:         "bid",
-					OrderType:         "limit",
-					Price:             &bidPrice,
-					Quantity:          qty,
-					RemainingQuantity: qty,
-					AgentID:           &aid,
-					Status:            "active",
-					Version:           1,
-					CreatedAt:         now,
-				})
+				bidCost := bidPrice.Mul(decimal.NewFromInt(qty))
+				if availCash[agentID].GreaterThanOrEqual(bidCost) {
+					availCash[agentID] = availCash[agentID].Sub(bidCost)
+					cashLocks = append(cashLocks, cashLockEntry{agentID: agentID, amount: bidCost})
+					aid := agentID
+					entries = append(entries, model.OrderBookEntry{
+						ListingID:         listing.ID,
+						Direction:         "bid",
+						OrderType:         "limit",
+						Price:             &bidPrice,
+						Quantity:          qty,
+						RemainingQuantity: qty,
+						AgentID:           &aid,
+						Status:            "active",
+						Version:           1,
+						CreatedAt:         now,
+					})
+				}
 			}
 
 			// 20% chance of ask at 0.5-2% above market.
 			if rng.Float64() < 0.20 {
 				offset := 0.005 + rng.Float64()*0.015
 				askPrice := listing.Price.Mul(decimal.NewFromFloat(1 + offset))
-				aid := agentID
-				entries = append(entries, model.OrderBookEntry{
-					ListingID:         listing.ID,
-					Direction:         "ask",
-					OrderType:         "limit",
-					Price:             &askPrice,
-					Quantity:          qty,
-					RemainingQuantity: qty,
-					AgentID:           &aid,
-					Status:            "active",
-					Version:           1,
-					CreatedAt:         now,
-				})
+				hk := holdingKey{agentID, listing.ID}
+				if holdingAvail[hk] >= qty {
+					holdingAvail[hk] -= qty
+					holdingLocks = append(holdingLocks, holdingLockEntry{agentID: agentID, listingID: listing.ID, qty: qty})
+					aid := agentID
+					entries = append(entries, model.OrderBookEntry{
+						ListingID:         listing.ID,
+						Direction:         "ask",
+						OrderType:         "limit",
+						Price:             &askPrice,
+						Quantity:          qty,
+						RemainingQuantity: qty,
+						AgentID:           &aid,
+						Status:            "active",
+						Version:           1,
+						CreatedAt:         now,
+					})
+				}
 			}
 		}
 	}
 
-	return entries
+	return entries, cashLocks, holdingLocks
 }

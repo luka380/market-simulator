@@ -49,3 +49,22 @@ func (h *ExchangeHandler) GetByID(c *gin.Context) {
 	}
 	middleware.ApiSuccess(c, exchange)
 }
+
+func (h *ExchangeHandler) ListListings(c *gin.Context) {
+	idStr := c.Param("id")
+	id, err := strconv.ParseUint(idStr, 10, 64)
+	if err != nil {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "invalid exchange id")
+		return
+	}
+
+	page, perPage := parsePage(c)
+	securityType := c.Query("security_type")
+
+	listings, total, err := h.service.ListListingsByExchange(id, securityType, page, perPage)
+	if err != nil {
+		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", "failed to fetch listings")
+		return
+	}
+	middleware.ApiSuccessPaginated(c, listings, page, perPage, total)
+}

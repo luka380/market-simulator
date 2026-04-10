@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"math/rand"
+	"strconv"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -151,9 +152,20 @@ func (s *SimulationLoop) tick(ctx context.Context) {
 		}
 	}
 
-	// 4. Select ~20% of agents randomly for this tick
+	// Read fast mode multiplier
+	fastMultiplier := 1.0
+	if val, err := s.settingRepo.Get("fast_mode_multiplier"); err == nil {
+		if parsed, err := strconv.ParseFloat(val, 64); err == nil && parsed >= 0.1 && parsed <= 10.0 {
+			fastMultiplier = parsed
+		}
+	}
+
+	// 4. Select ~20% of agents randomly for this tick, scaled by fast multiplier
 	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
-	selectedCount := len(allAgents) / 5
+	selectedCount := int(float64(len(allAgents)) * 0.2 * fastMultiplier)
+	if selectedCount > len(allAgents) {
+		selectedCount = len(allAgents)
+	}
 	if selectedCount < 1 {
 		selectedCount = 1
 	}
@@ -173,7 +185,7 @@ func (s *SimulationLoop) tick(ctx context.Context) {
 		holdings, _ := s.agentRepo.ListHoldings(agent.ID)
 
 		// Get agent decisions
-		actions := agentImpl.Decide(&agent, holdings, marketData)
+		actions := agentImpl.Decide(&agent, holdings, marketData, fastMultiplier)
 
 		// Execute each action
 		for _, action := range actions {

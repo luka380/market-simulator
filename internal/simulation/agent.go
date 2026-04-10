@@ -27,6 +27,7 @@ type ListingSnapshot struct {
 
 // Agent is the interface every simulated-agent archetype must satisfy.
 // Decide is called once per simulation tick and may return an empty slice (hold).
+// fastMultiplier scales agent activity and order sizes (1.0 = normal speed).
 type Agent interface {
-	Decide(agent *model.SimAgent, holdings []model.SimAgentHolding, marketData map[uint64]ListingSnapshot) []AgentAction
+	Decide(agent *model.SimAgent, holdings []model.SimAgentHolding, marketData map[uint64]ListingSnapshot, fastMultiplier float64) []AgentAction
 }

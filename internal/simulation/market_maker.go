@@ -16,6 +16,7 @@ func (a *MarketMakerAgent) Decide(
 	agent *model.SimAgent,
 	holdings []model.SimAgentHolding,
 	marketData map[uint64]ListingSnapshot,
+	fastMultiplier float64,
 ) []AgentAction {
 	var actions []AgentAction
 
@@ -31,7 +32,7 @@ func (a *MarketMakerAgent) Decide(
 
 		// Calculate spread as a fraction of the last price, widened by volatility.
 		vol := stddev(snap.PriceTicks)
-		baseSpread := snap.LastPrice.Mul(decimal.NewFromFloat(0.003)) // 0.3 % base
+		baseSpread := snap.LastPrice.Mul(decimal.NewFromFloat(0.003 * fastMultiplier)) // 0.3 % base, scaled
 		if !snap.LastPrice.IsZero() {
 			volAdj := decimal.NewFromFloat(1).Add(vol.Div(snap.LastPrice))
 			baseSpread = baseSpread.Mul(volAdj)
@@ -39,7 +40,7 @@ func (a *MarketMakerAgent) Decide(
 
 		// Clamp base spread between 0.1 % and 0.5 % of last price.
 		minSpread := snap.LastPrice.Mul(decimal.NewFromFloat(0.001))
-		maxSpread := snap.LastPrice.Mul(decimal.NewFromFloat(0.005))
+		maxSpread := snap.LastPrice.Mul(decimal.NewFromFloat(0.005 * fastMultiplier))
 		if baseSpread.LessThan(minSpread) {
 			baseSpread = minSpread
 		}
@@ -51,9 +52,9 @@ func (a *MarketMakerAgent) Decide(
 		bidPrice := snap.LastPrice.Sub(half)
 		askPrice := snap.LastPrice.Add(half)
 
-		// Quantity scaled by risk tolerance: 10 + int(risk_tolerance * 40)
+		// Quantity scaled by risk tolerance and fast multiplier
 		rt, _ := agent.RiskTolerance.Float64()
-		qty := int64(10 + int(rt*40))
+		qty := int64(float64(10+int(rt*40)) * fastMultiplier)
 		if qty <= 0 {
 			qty = 1
 		}

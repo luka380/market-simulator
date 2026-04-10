@@ -9,7 +9,7 @@ import (
 
 type TrendFollowerAgent struct{}
 
-func (a *TrendFollowerAgent) Decide(agent *model.SimAgent, holdings []model.SimAgentHolding, marketData map[uint64]ListingSnapshot) []AgentAction {
+func (a *TrendFollowerAgent) Decide(agent *model.SimAgent, holdings []model.SimAgentHolding, marketData map[uint64]ListingSnapshot, fastMultiplier float64) []AgentAction {
 	var actions []AgentAction
 
 	// Build holdings map for quick lookup
@@ -23,9 +23,15 @@ func (a *TrendFollowerAgent) Decide(agent *model.SimAgent, holdings []model.SimA
 		riskScale = 0.5
 	}
 
+	// Scale activity rate with fast multiplier
+	actRate := int(10.0 / (0.3 * fastMultiplier))
+	if actRate < 2 {
+		actRate = 2
+	}
+
 	for listingID, snap := range marketData {
-		// Act on ~30% of listings
-		if rand.Intn(10) >= 3 {
+		// Act on ~30% of listings, scaled by fast multiplier
+		if rand.Intn(actRate) != 0 {
 			continue
 		}
 
@@ -55,14 +61,14 @@ func (a *TrendFollowerAgent) Decide(agent *model.SimAgent, holdings []model.SimA
 			continue
 		}
 
-		buyThreshold := longMA.Mul(decimal.NewFromFloat(1.001))
-		sellThreshold := longMA.Mul(decimal.NewFromFloat(0.999))
+		buyThreshold := longMA.Mul(decimal.NewFromFloat(1.0 + 0.001/fastMultiplier))
+		sellThreshold := longMA.Mul(decimal.NewFromFloat(1.0 - 0.001/fastMultiplier))
 
 		if shortMA.GreaterThan(buyThreshold) {
 			// Buy signal
 			buyPrice := snap.LastPrice.Mul(decimal.NewFromFloat(1.0005))
 			baseQty := int64(10 + rand.Intn(91)) // 10 to 100
-			qty := int64(float64(baseQty) * riskScale)
+			qty := int64(float64(baseQty) * riskScale * fastMultiplier)
 			if qty < 1 {
 				qty = 1
 			}
@@ -81,8 +87,9 @@ func (a *TrendFollowerAgent) Decide(agent *model.SimAgent, holdings []model.SimA
 			}
 			sellPrice := snap.LastPrice.Mul(decimal.NewFromFloat(0.9995))
 			qty := held
-			if qty > 100 {
-				qty = 100
+			maxQty := int64(100 * fastMultiplier)
+			if qty > maxQty {
+				qty = maxQty
 			}
 			actions = append(actions, AgentAction{
 				ListingID: listingID,

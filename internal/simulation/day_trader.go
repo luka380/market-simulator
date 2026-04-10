@@ -9,7 +9,7 @@ import (
 
 type DayTraderAgent struct{}
 
-func (a *DayTraderAgent) Decide(agent *model.SimAgent, holdings []model.SimAgentHolding, marketData map[uint64]ListingSnapshot) []AgentAction {
+func (a *DayTraderAgent) Decide(agent *model.SimAgent, holdings []model.SimAgentHolding, marketData map[uint64]ListingSnapshot, fastMultiplier float64) []AgentAction {
 	var actions []AgentAction
 
 	// Build a holdings map for quick lookup
@@ -54,14 +54,20 @@ func (a *DayTraderAgent) Decide(agent *model.SimAgent, holdings []model.SimAgent
 		riskScale = 0.5
 	}
 
+	// Scale activity probability with fast multiplier
+	activityThreshold := int(4.0 / fastMultiplier)
+	if activityThreshold < 1 {
+		activityThreshold = 1
+	}
+
 	for listingID, snap := range marketData {
 		// Act on ~50% of listings
 		if rand.Intn(2) == 0 {
 			continue
 		}
 
-		// Skip with 50% probability
-		if rand.Intn(2) == 0 {
+		// Skip based on activity threshold (scaled by fast multiplier)
+		if rand.Intn(activityThreshold) != 0 {
 			continue
 		}
 
@@ -88,11 +94,12 @@ func (a *DayTraderAgent) Decide(agent *model.SimAgent, holdings []model.SimAgent
 		}
 
 		if lastPrice.GreaterThan(avg) {
-			// Trending up: buy limit at LastPrice * 1.001
-			buyPrice := lastPrice.Mul(decimal.NewFromFloat(1.001))
-			// qty 1-20, scaled by risk_tolerance
+			// Trending up: buy limit, offset scaled by fast multiplier
+			buyOffset := 1.0 + 0.001*fastMultiplier
+			buyPrice := lastPrice.Mul(decimal.NewFromFloat(buyOffset))
+			// qty 1-20, scaled by risk_tolerance and fast multiplier
 			baseQty := int64(1 + rand.Intn(20))
-			qty := int64(float64(baseQty) * riskScale)
+			qty := int64(float64(baseQty) * riskScale * fastMultiplier)
 			if qty < 1 {
 				qty = 1
 			}
@@ -109,10 +116,11 @@ func (a *DayTraderAgent) Decide(agent *model.SimAgent, holdings []model.SimAgent
 			if held <= 0 {
 				continue
 			}
-			sellPrice := lastPrice.Mul(decimal.NewFromFloat(0.999))
+			sellOffset := 1.0 - 0.001*fastMultiplier
+			sellPrice := lastPrice.Mul(decimal.NewFromFloat(sellOffset))
 			sellQty := held
-			if sellQty > 20 {
-				sellQty = 20
+			if sellQty > int64(float64(20)*fastMultiplier) {
+				sellQty = int64(float64(20) * fastMultiplier)
 			}
 			actions = append(actions, AgentAction{
 				ListingID: listingID,

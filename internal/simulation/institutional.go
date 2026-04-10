@@ -16,13 +16,17 @@ func NewInstitutionalAgent() *InstitutionalAgent {
 	return &InstitutionalAgent{lastActTick: make(map[uint64]int)}
 }
 
-func (a *InstitutionalAgent) Decide(agent *model.SimAgent, holdings []model.SimAgentHolding, marketData map[uint64]ListingSnapshot) []AgentAction {
+func (a *InstitutionalAgent) Decide(agent *model.SimAgent, holdings []model.SimAgentHolding, marketData map[uint64]ListingSnapshot, fastMultiplier float64) []AgentAction {
 	a.tickCount++
 	var actions []AgentAction
 
-	// Only act every 5-15 ticks
+	// Only act every 5-15 ticks, scaled by fast multiplier
 	interval := 5 + rand.Intn(11) // 5 to 15
-	if a.tickCount%interval != 0 {
+	adjustedInterval := int(float64(interval) / fastMultiplier)
+	if adjustedInterval < 1 {
+		adjustedInterval = 1
+	}
+	if a.tickCount%adjustedInterval != 0 {
 		return actions
 	}
 
@@ -88,15 +92,15 @@ func (a *InstitutionalAgent) Decide(agent *model.SimAgent, holdings []model.SimA
 			}
 		}
 
-		// Large orders: 50-500 units, scaled by risk_tolerance
+		// Large orders: 50-500 units, scaled by risk_tolerance and fast multiplier
 		baseQty := int64(50 + rand.Intn(451)) // 50 to 500
-		qty := int64(float64(baseQty) * riskScale)
+		qty := int64(float64(baseQty) * riskScale * fastMultiplier)
 		if qty < 1 {
 			qty = 1
 		}
 
-		// Price 0.3-1.0% off market
-		spreadPct := 0.003 + rand.Float64()*0.007 // 0.003 to 0.010
+		// Price 0.3-1.0% off market, scaled by fast multiplier
+		spreadPct := (0.003 + rand.Float64()*0.007) * fastMultiplier
 		var orderPrice decimal.Decimal
 		spreadMul := decimal.NewFromFloat(spreadPct)
 		if direction == "bid" {

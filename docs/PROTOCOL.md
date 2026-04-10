@@ -582,3 +582,163 @@ If the client decides not to proceed after reserving:
 ```
 
 All locked order book entries are released back to the active pool.
+
+---
+
+## 7. WebSocket Transport
+
+The DEP protocol supports WebSocket as an alternative to the REST transport. All 16 methods and 9 event types are available over a single persistent connection, making it suitable for real-time trading and low-latency order management.
+
+### 7.1 Connection
+
+```
+ws://host/exchanges/:exchange_id/protocol/ws
+```
+
+Where `:exchange_id` is the ID of the simulated exchange to connect to.
+
+### 7.2 Authentication
+
+The **first message** sent after connecting must be an `authenticate` request. All subsequent messages before authentication is confirmed are rejected with `{"error": {"code": "unauthorized", ...}}`.
+
+```json
+{"id": 1, "method": "authenticate", "params": {"protocol_key": "ms_<64_hex_characters>"}}
+```
+
+On success the server responds:
+
+```json
+{"id": 1, "result": {"status": "authenticated", "bank_id": 3}}
+```
+
+### 7.3 Message Format
+
+There are three message types on the wire:
+
+**Request** (client → server)
+
+| Field    | Type            | Description                                  |
+|----------|-----------------|----------------------------------------------|
+| `id`     | uint64          | Caller-supplied correlation ID               |
+| `method` | string          | Method name (see table below)                |
+| `params` | object (JSON)   | Method-specific parameters (may be omitted)  |
+
+```json
+{"id": 42, "method": "get_stock", "params": {"ticker": "APXT"}}
+```
+
+**Response** (server → client, in reply to a request)
+
+| Field    | Type   | Description                            |
+|----------|--------|----------------------------------------|
+| `id`     | uint64 | Echoes the request `id`                |
+| `result` | any    | Present on success                     |
+| `error`  | object | Present on failure: `{code, message}`  |
+
+```json
+{"id": 42, "result": {"ticker": "APXT", "price": "52.30", ...}}
+```
+
+**Event** (server → client, unsolicited push)
+
+| Field   | Type   | Description                               |
+|---------|--------|-------------------------------------------|
+| `event` | string | Event type name (see table below)         |
+| `data`  | any    | Event-specific payload                    |
+
+```json
+{"event": "price_update", "data": {"ticker": "APXT", "price": "52.45"}}
+```
+
+### 7.4 Methods
+
+| Method                 | Direction | Params                                                                                    | Description                                      |
+|------------------------|-----------|-------------------------------------------------------------------------------------------|--------------------------------------------------|
+| `authenticate`         | C → S     | `protocol_key`                                                                            | Authenticate the connection (must be first)      |
+| `subscribe`            | C → S     | `channels[]`, `tickers[]`                                                                 | Subscribe to market-data events for tickers      |
+| `unsubscribe`          | C → S     | `channels[]`, `tickers[]`                                                                 | Remove subscriptions                             |
+| `list_stocks`          | C → S     | _(none)_                                                                                  | List all stocks on this exchange                 |
+| `get_stock`            | C → S     | `ticker`                                                                                  | Get a single stock's current data                |
+| `list_listings`        | C → S     | `security_type` _(optional)_                                                              | List all listings, optionally filtered by type   |
+| `get_orderbook`        | C → S     | `listing_id`, `depth` _(default 20)_                                                      | Get aggregated bid/ask levels                    |
+| `get_history`          | C → S     | `listing_id`, `interval`, `from` (RFC3339), `to` (RFC3339)                               | Get OHLCV candle history                         |
+| `reserve`              | C → S     | `ticker`, `direction`, `quantity`                                                         | Two-phase: atomically reserve order-book entries |
+| `get_reservation`      | C → S     | `reservation_id`                                                                          | Retrieve reservation status and matches          |
+| `confirm_reservation`  | C → S     | `reservation_id`, `callback_url` _(optional)_                                             | Commit a pending reservation; triggers settlement|
+| `cancel_reservation`   | C → S     | `reservation_id`                                                                          | Release locked entries back to the book          |
+| `place_order`          | C → S     | `ticker`, `direction`, `order_type`, `quantity`, `limit_value`, `stop_value`, `all_or_none` | Place a standing order on the book             |
+| `get_order`            | C → S     | `order_id`                                                                                | Get order status and fills                       |
+| `cancel_order`         | C → S     | `order_id`                                                                                | Cancel an active order                           |
+| `receive_stock`        | C → S     | `ticker`, `quantity`, `price`, `total_cost`, `type`, `reservation_id`, `order_id`        | Accept a stock delivery from the provider        |
+| `receive_payment`      | C → S     | `amount`, `currency`, `type`, `reservation_id`, `order_id`                               | Accept a payment from the provider               |
+
+### 7.5 Events
+
+| Event                | Delivery           | Description                                                         |
+|----------------------|--------------------|---------------------------------------------------------------------|
+| `price_update`       | Subscription       | Ticker price changed; payload: `{ticker, price, high, low, change}` |
+| `trade`              | Subscription       | A trade was executed; payload: `{ticker, price, quantity}`          |
+| `orderbook_update`   | Subscription       | Order-book depth changed; payload: `{listing_id, bids, asks}`       |
+| `order_fill`         | Automatic (bank)   | One of the bank's orders received a partial or full fill            |
+| `order_status`       | Automatic (bank)   | An order's status changed (e.g. active → filled, cancelled)         |
+| `reservation_expired`| Automatic (bank)   | A pending reservation was not confirmed before TTL elapsed          |
+| `settlement_update`  | Automatic (bank)   | Settlement saga state changed (stock_delivered, settled, failed)    |
+| `receive_stock`      | Automatic (bank)   | Provider delivers stock to the buyer during settlement              |
+| `receive_payment`    | Automatic (bank)   | Provider delivers payment to the seller during settlement           |
+
+### 7.6 Subscription
+
+Use `subscribe` and `unsubscribe` to control which market-data events are delivered:
+
+```json
+{"id": 2, "method": "subscribe", "params": {"channels": ["price_update", "trade"], "tickers": ["APXT", "BNKX"]}}
+```
+
+- **Subscription-gated events** (`price_update`, `trade`, `orderbook_update`): only sent when the connection has an active subscription for the relevant channel and ticker.
+- **Automatic events** (`order_fill`, `order_status`, `reservation_expired`, `settlement_update`, `receive_stock`, `receive_payment`): delivered to all authenticated connections belonging to the affected bank — no subscription needed.
+
+To subscribe to all tickers use the wildcard `"*"`:
+
+```json
+{"id": 3, "method": "subscribe", "params": {"channels": ["price_update"], "tickers": ["*"]}}
+```
+
+### 7.7 Settlement over WebSocket
+
+During the settlement saga the provider attempts to deliver assets by pushing `receive_stock` and `receive_payment` events directly over WebSocket:
+
+```json
+{"event": "receive_stock", "data": {"ticker": "APXT", "quantity": 50, "price": "52.30", "total_cost": "2615.00", "type": "delivery"}}
+{"event": "receive_payment", "data": {"amount": "2615.00", "currency": "USD", "type": "payment"}}
+```
+
+If the bank is **not connected** via WebSocket (`IsBankConnected` returns false), the provider falls back to the REST callback URL supplied in the `confirm_reservation` params (or the `place_order` `callback_url` field).
+
+### 7.8 Example: Full Trading Flow over WebSocket
+
+```
+1. Connect
+   Client opens ws://exchange.example.com/exchanges/1/protocol/ws
+
+2. Authenticate
+   → {"id": 1, "method": "authenticate", "params": {"protocol_key": "ms_abc123..."}}
+   ← {"id": 1, "result": {"status": "authenticated", "bank_id": 7}}
+
+3. Subscribe to price updates
+   → {"id": 2, "method": "subscribe", "params": {"channels": ["price_update"], "tickers": ["APXT"]}}
+   ← {"id": 2, "result": {"subscribed": ["price_update"], "tickers": ["APXT"]}}
+
+4. Check the order book
+   → {"id": 3, "method": "get_orderbook", "params": {"listing_id": 12}}
+   ← {"id": 3, "result": {"listing_id": 12, "market_price": "52.30", "bids": [...], "asks": [...]}}
+
+5. Place a limit buy order
+   → {"id": 4, "method": "place_order", "params": {"ticker": "APXT", "direction": "buy", "order_type": "limit", "quantity": 10, "limit_value": "52.00"}}
+   ← {"id": 4, "result": {"order_id": 88, "status": "active", "filled_quantity": 0, ...}}
+
+6. Receive fill event (server-pushed, no request needed)
+   ← {"event": "order_fill", "data": {"order_id": 88, "price": "52.00", "quantity": 10, "total_cost": "520.00"}}
+
+7. Receive settlement events
+   ← {"event": "receive_stock", "data": {"ticker": "APXT", "quantity": 10, "price": "52.00", "total_cost": "520.00", "type": "delivery"}}
+```

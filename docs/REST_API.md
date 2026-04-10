@@ -2,6 +2,8 @@
 
 > **Note:** Trading endpoints (reserve/confirm, orders) have moved to the Protocol API at `/exchanges/:exchange_id/protocol/...`. This document covers the read-only Data API and admin endpoints. See `docs/PROTOCOL.md` for the trading protocol specification.
 
+> **WebSocket Support:** The DEP protocol also supports WebSocket as an alternative transport at `ws://host/exchanges/:exchange_id/protocol/ws`. See `docs/PROTOCOL.md` for details.
+
 Base URL: `/api`
 
 ## Authentication

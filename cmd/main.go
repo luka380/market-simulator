@@ -19,6 +19,7 @@ import (
 	"github.com/market-simulator/internal/middleware"
 	"github.com/market-simulator/internal/model"
 	"github.com/market-simulator/internal/orderbook"
+	"github.com/market-simulator/internal/protocol"
 	"github.com/market-simulator/internal/repository"
 	"github.com/market-simulator/internal/seed"
 	"github.com/market-simulator/internal/service"
@@ -55,6 +56,8 @@ func main() {
 		&model.Reservation{},
 		&model.ReservationMatch{},
 		&model.SystemSetting{},
+		&model.ExternalExchange{},
+		&model.ProtocolSettlement{},
 	); err != nil {
 		log.Fatalf("auto-migration failed: %v", err)
 	}
@@ -138,6 +141,8 @@ func main() {
 	resRepo := repository.NewReservationRepository(db)
 	bankOrderRepo := repository.NewBankOrderRepository(db)
 	agentRepo := repository.NewAgentRepository(db)
+	extExchRepo := repository.NewExternalExchangeRepository(db)
+	settlementRepo := repository.NewProtocolSettlementRepository(db)
 
 	// Matching engine
 	engine := orderbook.NewEngine(db, obRepo, tradeRepo, listingRepo, agentRepo)
@@ -185,20 +190,27 @@ func main() {
 	settingRepo := repository.NewSystemSettingRepository(db)
 	adminSvc := service.NewAdminService(db, settingRepo, agentRepo)
 
+	// Protocol components
+	settlementExecutor := protocol.NewSettlementExecutor(settlementRepo)
+	_ = settlementExecutor // used by provider handler when saga is triggered
+
+	protocolProvider := protocol.NewProviderHandler(listingRepo, stockRepo, obRepo, historySvc, marketSvc, bankRepo)
+	callbackHandler := protocol.NewCallbackHandler(settlementRepo)
+
 	// Handlers
 	bankHandler := handler.NewBankHandler(bankRepo)
 	exchangeHandler := handler.NewExchangeHandler(exchangeSvc)
 	securityHandler := handler.NewSecurityHandler(securitySvc)
 	listingHandler := handler.NewListingHandler(listingSvc)
-	marketHandler := handler.NewMarketHandler(marketSvc)
 	historyHandler := handler.NewHistoryHandler(historySvc)
 	adminHandler := handler.NewAdminHandler(adminSvc)
+	registryHandler := handler.NewExchangeRegistryHandler(extExchRepo, exchangeRepo, cfg.SelfBaseURL)
 
 	// Auth middleware
 	authMW := middleware.APIKeyAuth(bankRepo)
 
 	// Set up router
-	r := handler.SetupRouter(bankHandler, exchangeHandler, securityHandler, listingHandler, marketHandler, historyHandler, adminHandler, authMW)
+	r := handler.SetupRouter(bankHandler, exchangeHandler, securityHandler, listingHandler, historyHandler, adminHandler, registryHandler, protocolProvider, callbackHandler, authMW)
 
 	// HTTP server
 	srv := &http.Server{

@@ -22,7 +22,7 @@ func NewStockRepository(db *gorm.DB) *StockRepository {
 func (r *StockRepository) Upsert(stock *model.Stock) error {
 	return r.db.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "ticker"}},
-		DoUpdates: clause.AssignmentColumns([]string{"name", "outstanding_shares", "dividend_yield", "exchange_id", "sector"}),
+		DoUpdates: clause.AssignmentColumns([]string{"name", "outstanding_shares", "dividend_yield", "sector"}),
 	}).Create(stock).Error
 }
 
@@ -58,7 +58,7 @@ func (r *StockRepository) ListPaginated(page, perPage int, filters StockFilters)
 		q = q.Where("sector = ?", filters.Sector)
 	}
 	if filters.Exchange != 0 {
-		q = q.Where("exchange_id = ?", filters.Exchange)
+		q = q.Where("id IN (SELECT security_id FROM listings WHERE security_type = 'stock' AND exchange_id = ?)", filters.Exchange)
 	}
 	q.Count(&total)
 	err := q.Offset((page - 1) * perPage).Limit(perPage).Find(&stocks).Error

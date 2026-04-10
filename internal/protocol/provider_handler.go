@@ -314,3 +314,317 @@ func (h *ProviderHandler) GetHistory(c *gin.Context) {
 
 	middleware.ApiSuccess(c, candles)
 }
+
+// ---------------------------------------------------------------------------
+// Task 6: Trading endpoints
+// ---------------------------------------------------------------------------
+
+// Reserve creates a reservation by matching against the order book.
+// POST /exchanges/:exchange_id/protocol/reserve
+func (h *ProviderHandler) Reserve(c *gin.Context) {
+	exchangeID, ok := parseExchangeID(c)
+	if !ok {
+		return
+	}
+	bankID := c.MustGet("bank_id").(uint64)
+
+	var req ReserveRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", err.Error())
+		return
+	}
+
+	if req.Direction != "buy" && req.Direction != "sell" {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "direction must be 'buy' or 'sell'")
+		return
+	}
+	if req.Quantity <= 0 {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "quantity must be positive")
+		return
+	}
+
+	// Resolve ticker to listing on this exchange
+	stock, err := h.stockRepo.FindByTicker(req.Ticker)
+	if err != nil {
+		middleware.ApiError(c, http.StatusNotFound, "not_found", "stock not found")
+		return
+	}
+	listing, err := h.listingRepo.FindBySecurityAndExchange(stock.ID, "stock", exchangeID)
+	if err != nil {
+		middleware.ApiError(c, http.StatusNotFound, "not_found", "stock not listed on this exchange")
+		return
+	}
+
+	result, err := h.marketSvc.Reserve(bankID, listing.ID, req.Direction, req.Quantity)
+	if err != nil {
+		middleware.ApiError(c, http.StatusBadRequest, "reserve_failed", err.Error())
+		return
+	}
+
+	// Convert matches
+	matches := make([]ReserveMatch, 0, len(result.Matches))
+	for _, m := range result.Matches {
+		matches = append(matches, ReserveMatch{
+			Price:    m.Price,
+			Quantity: m.Quantity,
+		})
+	}
+
+	middleware.ApiSuccess(c, ReserveResponse{
+		ReservationID: result.ReservationID,
+		Direction:     result.Direction,
+		Ticker:        req.Ticker,
+		ListingID:     listing.ID,
+		Quantity:      result.TotalQuantity,
+		Price:         result.TotalPrice,
+		TotalCost:     result.TotalPrice,
+		ExpiresAt:     result.ExpiresAt,
+		Matches:       matches,
+	})
+}
+
+// GetReservation returns a reservation and its matches.
+// GET /exchanges/:exchange_id/protocol/reserve/:id
+func (h *ProviderHandler) GetReservation(c *gin.Context) {
+	_, ok := parseExchangeID(c)
+	if !ok {
+		return
+	}
+	bankID := c.MustGet("bank_id").(uint64)
+
+	resID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "invalid reservation id")
+		return
+	}
+
+	res, matches, err := h.marketSvc.GetReservation(bankID, resID)
+	if err != nil {
+		middleware.ApiError(c, http.StatusNotFound, "not_found", err.Error())
+		return
+	}
+
+	middleware.ApiSuccess(c, gin.H{"reservation": res, "matches": matches})
+}
+
+// ConfirmReservation confirms a pending reservation.
+// POST /exchanges/:exchange_id/protocol/reserve/:id/confirm
+func (h *ProviderHandler) ConfirmReservation(c *gin.Context) {
+	_, ok := parseExchangeID(c)
+	if !ok {
+		return
+	}
+	bankID := c.MustGet("bank_id").(uint64)
+
+	resID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "invalid reservation id")
+		return
+	}
+
+	var req ConfirmRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", err.Error())
+		return
+	}
+
+	if err := h.marketSvc.Confirm(bankID, resID); err != nil {
+		middleware.ApiError(c, http.StatusBadRequest, "confirm_failed", err.Error())
+		return
+	}
+
+	middleware.ApiSuccess(c, gin.H{"status": "confirmed", "settlement": "in_progress"})
+}
+
+// CancelReservation cancels a pending reservation.
+// POST /exchanges/:exchange_id/protocol/reserve/:id/cancel
+func (h *ProviderHandler) CancelReservation(c *gin.Context) {
+	_, ok := parseExchangeID(c)
+	if !ok {
+		return
+	}
+	bankID := c.MustGet("bank_id").(uint64)
+
+	resID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "invalid reservation id")
+		return
+	}
+
+	if err := h.marketSvc.Cancel(bankID, resID); err != nil {
+		middleware.ApiError(c, http.StatusBadRequest, "cancel_failed", err.Error())
+		return
+	}
+
+	middleware.ApiSuccess(c, gin.H{"status": "cancelled"})
+}
+
+// PlaceOrder places a new order on the exchange.
+// POST /exchanges/:exchange_id/protocol/orders
+func (h *ProviderHandler) PlaceOrder(c *gin.Context) {
+	exchangeID, ok := parseExchangeID(c)
+	if !ok {
+		return
+	}
+	bankID := c.MustGet("bank_id").(uint64)
+
+	var req OrderRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", err.Error())
+		return
+	}
+
+	// Validate direction
+	if req.Direction != "buy" && req.Direction != "sell" {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "direction must be 'buy' or 'sell'")
+		return
+	}
+
+	// Validate order_type
+	validTypes := map[string]bool{"market": true, "limit": true, "stop": true, "stop_limit": true}
+	if !validTypes[req.OrderType] {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "order_type must be market, limit, stop, or stop_limit")
+		return
+	}
+
+	// Validate quantity
+	if req.Quantity <= 0 {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "quantity must be positive")
+		return
+	}
+
+	// Validate limit/stop requirements
+	if (req.OrderType == "limit" || req.OrderType == "stop_limit") && req.LimitValue == nil {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "limit_value required for limit/stop_limit orders")
+		return
+	}
+	if (req.OrderType == "stop" || req.OrderType == "stop_limit") && req.StopValue == nil {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "stop_value required for stop/stop_limit orders")
+		return
+	}
+
+	// Resolve ticker to listing on this exchange
+	stock, err := h.stockRepo.FindByTicker(req.Ticker)
+	if err != nil {
+		middleware.ApiError(c, http.StatusNotFound, "not_found", "stock not found")
+		return
+	}
+	listing, err := h.listingRepo.FindBySecurityAndExchange(stock.ID, "stock", exchangeID)
+	if err != nil {
+		middleware.ApiError(c, http.StatusNotFound, "not_found", "stock not listed on this exchange")
+		return
+	}
+
+	result, err := h.marketSvc.PlaceOrder(bankID, service.PlaceOrderRequest{
+		ListingID:  listing.ID,
+		Direction:  req.Direction,
+		OrderType:  req.OrderType,
+		Quantity:   req.Quantity,
+		LimitValue: req.LimitValue,
+		StopValue:  req.StopValue,
+		AllOrNone:  req.AllOrNone,
+	})
+	if err != nil {
+		middleware.ApiError(c, http.StatusBadRequest, "order_failed", err.Error())
+		return
+	}
+
+	// Convert fills
+	fills := make([]OrderFill, 0, len(result.Fills))
+	for _, f := range result.Fills {
+		fills = append(fills, OrderFill{
+			Price:     f.Price,
+			Quantity:  f.Quantity,
+			TotalCost: f.TotalCost,
+			FilledAt:  f.FilledAt,
+		})
+	}
+
+	c.JSON(http.StatusCreated, gin.H{"data": OrderResponse{
+		OrderID:           result.OrderID,
+		Status:            result.Status,
+		Direction:         result.Direction,
+		OrderType:         result.OrderType,
+		Ticker:            req.Ticker,
+		ListingID:         listing.ID,
+		Quantity:          result.Quantity,
+		FilledQuantity:    result.FilledQuantity,
+		RemainingQuantity: result.RemainingQuantity,
+		LimitValue:        result.LimitValue,
+		StopValue:         result.StopValue,
+		Fills:             fills,
+		TotalFilledCost:   result.TotalFilledCost,
+	}})
+}
+
+// GetOrder returns details of a specific order.
+// GET /exchanges/:exchange_id/protocol/orders/:id
+func (h *ProviderHandler) GetOrder(c *gin.Context) {
+	_, ok := parseExchangeID(c)
+	if !ok {
+		return
+	}
+	bankID := c.MustGet("bank_id").(uint64)
+
+	orderID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "invalid order id")
+		return
+	}
+
+	result, err := h.marketSvc.GetOrder(bankID, orderID)
+	if err != nil {
+		middleware.ApiError(c, http.StatusNotFound, "not_found", err.Error())
+		return
+	}
+
+	// Convert fills
+	fills := make([]OrderFill, 0, len(result.Fills))
+	for _, f := range result.Fills {
+		fills = append(fills, OrderFill{
+			Price:     f.Price,
+			Quantity:  f.Quantity,
+			TotalCost: f.TotalCost,
+			FilledAt:  f.FilledAt,
+		})
+	}
+
+	middleware.ApiSuccess(c, OrderResponse{
+		OrderID:           result.OrderID,
+		Status:            result.Status,
+		Direction:         result.Direction,
+		OrderType:         result.OrderType,
+		Ticker:            "",
+		ListingID:         result.ListingID,
+		Quantity:          result.Quantity,
+		FilledQuantity:    result.FilledQuantity,
+		RemainingQuantity: result.RemainingQuantity,
+		LimitValue:        result.LimitValue,
+		StopValue:         result.StopValue,
+		Fills:             fills,
+		TotalFilledCost:   result.TotalFilledCost,
+	})
+}
+
+// CancelOrder cancels an active order.
+// DELETE /exchanges/:exchange_id/protocol/orders/:id
+func (h *ProviderHandler) CancelOrder(c *gin.Context) {
+	_, ok := parseExchangeID(c)
+	if !ok {
+		return
+	}
+	bankID := c.MustGet("bank_id").(uint64)
+
+	orderID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "invalid order id")
+		return
+	}
+
+	if err := h.marketSvc.CancelOrder(bankID, orderID); err != nil {
+		middleware.ApiError(c, http.StatusBadRequest, "cancel_failed", err.Error())
+		return
+	}
+
+	middleware.ApiSuccess(c, gin.H{"status": "cancelled"})
+}

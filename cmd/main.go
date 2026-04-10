@@ -190,12 +190,16 @@ func main() {
 	settingRepo := repository.NewSystemSettingRepository(db)
 	adminSvc := service.NewAdminService(db, settingRepo, agentRepo)
 
+	// WebSocket manager
+	wsManager := protocol.NewWSManager()
+
 	// Protocol components
-	settlementExecutor := protocol.NewSettlementExecutor(settlementRepo)
+	settlementExecutor := protocol.NewSettlementExecutor(settlementRepo, wsManager)
 	_ = settlementExecutor // used by provider handler when saga is triggered
 
 	protocolProvider := protocol.NewProviderHandler(listingRepo, stockRepo, obRepo, historySvc, marketSvc, bankRepo)
 	callbackHandler := protocol.NewCallbackHandler(settlementRepo)
+	wsHandler := protocol.NewWSHandler(wsManager, bankRepo, protocolProvider)
 
 	// Handlers
 	bankHandler := handler.NewBankHandler(bankRepo)
@@ -210,7 +214,7 @@ func main() {
 	authMW := middleware.APIKeyAuth(bankRepo)
 
 	// Set up router
-	r := handler.SetupRouter(bankHandler, exchangeHandler, securityHandler, listingHandler, historyHandler, adminHandler, registryHandler, protocolProvider, callbackHandler, authMW)
+	r := handler.SetupRouter(bankHandler, exchangeHandler, securityHandler, listingHandler, historyHandler, adminHandler, registryHandler, protocolProvider, callbackHandler, wsHandler, authMW)
 
 	// HTTP server
 	srv := &http.Server{
@@ -232,7 +236,7 @@ func main() {
 		"trend_follower": &simulation.TrendFollowerAgent{},
 	}
 	tickInterval := time.Duration(cfg.SimulationTickSeconds) * time.Second
-	simLoop := simulation.NewSimulationLoop(engine, db, agentRepo, listingRepo, exchangeRepo, obRepo, bankOrderRepo, dailyPriceRepo, settingRepo, priceWriter, agentImpls, tickInterval)
+	simLoop := simulation.NewSimulationLoop(engine, db, agentRepo, listingRepo, exchangeRepo, obRepo, bankOrderRepo, dailyPriceRepo, settingRepo, priceWriter, agentImpls, tickInterval, wsManager, stockRepo)
 	go simLoop.Start(ctx)
 
 	// Start server in goroutine

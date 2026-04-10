@@ -11,15 +11,36 @@ import (
 
 type SettlementExecutor struct {
 	settlementRepo *repository.ProtocolSettlementRepository
+	wsManager      *WSManager
 }
 
-func NewSettlementExecutor(settlementRepo *repository.ProtocolSettlementRepository) *SettlementExecutor {
-	return &SettlementExecutor{settlementRepo: settlementRepo}
+func NewSettlementExecutor(settlementRepo *repository.ProtocolSettlementRepository, wsManager *WSManager) *SettlementExecutor {
+	return &SettlementExecutor{settlementRepo: settlementRepo, wsManager: wsManager}
 }
 
 // ExecuteBuySettlement runs after a buy reservation is confirmed.
 // This service is the exchange. The client bought stock from us.
-func (e *SettlementExecutor) ExecuteBuySettlement(settlement *model.ProtocolSettlement, counterpartyURL, counterpartyKey string) {
+func (e *SettlementExecutor) ExecuteBuySettlement(settlement *model.ProtocolSettlement, counterpartyURL, counterpartyKey string, bankID uint64) {
+	// Try WebSocket first
+	if e.wsManager != nil && e.wsManager.IsBankConnected(bankID) {
+		e.wsManager.SendToBank(bankID, WSEvent{
+			Event: "receive_stock",
+			Data: ReceiveStockRequest{
+				ReservationID: settlement.ReservationID,
+				OrderID:       settlement.OrderID,
+				Ticker:        settlement.Ticker,
+				Quantity:      settlement.Quantity,
+				Price:         settlement.Price,
+				TotalCost:     settlement.TotalCost,
+				Type:          "delivery",
+			},
+		})
+		_ = e.settlementRepo.UpdateStatus(settlement.ID, "stock_delivered")
+		log.Printf("settlement %d: stock delivered via WebSocket", settlement.ID)
+		return
+	}
+
+	// Fall back to REST
 	client := NewClient(counterpartyURL, counterpartyKey)
 
 	err := client.DeliverStock(ReceiveStockRequest{

@@ -628,3 +628,27 @@ func (h *ProviderHandler) CancelOrder(c *gin.Context) {
 
 	middleware.ApiSuccess(c, gin.H{"status": "cancelled"})
 }
+
+// ReceivePayment handles POST /exchanges/:exchange_id/protocol/receive-payment
+// This is the provider-side endpoint for receiving payment from a counterparty.
+func (h *ProviderHandler) ReceivePayment(c *gin.Context) {
+	_, ok := parseExchangeID(c)
+	if !ok {
+		return
+	}
+
+	var req ReceivePaymentRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", err.Error())
+		return
+	}
+
+	if req.Type == "payment" {
+		// Log the payment received by this exchange
+		// In a full implementation, this would credit the bank's account
+	} else if req.Type == "reversal" {
+		// Handle reversal
+	}
+
+	middleware.ApiSuccess(c, SettlementResponse{Status: "accepted"})
+}

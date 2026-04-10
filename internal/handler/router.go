@@ -1,15 +1,20 @@
 package handler
 
-import "github.com/gin-gonic/gin"
+import (
+	"github.com/gin-gonic/gin"
+	"github.com/market-simulator/internal/protocol"
+)
 
 func SetupRouter(
 	bankHandler *BankHandler,
 	exchangeHandler *ExchangeHandler,
 	securityHandler *SecurityHandler,
 	listingHandler *ListingHandler,
-	marketHandler *MarketHandler,
 	historyHandler *HistoryHandler,
 	adminHandler *AdminHandler,
+	registryHandler *ExchangeRegistryHandler,
+	protocolProvider *protocol.ProviderHandler,
+	callbackHandler *protocol.CallbackHandler,
 	authMiddleware gin.HandlerFunc,
 ) *gin.Engine {
 	r := gin.Default()
@@ -20,8 +25,10 @@ func SetupRouter(
 	// Authenticated
 	api := r.Group("/api", authMiddleware)
 	{
+		// Bank info
 		api.GET("/banks/me", bankHandler.Me)
 
+		// Data API - Market
 		mkt := api.Group("/market")
 		{
 			mkt.GET("/exchanges", exchangeHandler.List)
@@ -45,19 +52,12 @@ func SetupRouter(
 			mkt.GET("/listings/:id", listingHandler.GetByID)
 			mkt.GET("/listings/:id/daily", listingHandler.GetDailyPrices)
 			mkt.GET("/listings/:id/history", historyHandler.GetHistory)
-
-			// Trading (reserve/confirm/cancel)
-			mkt.POST("/reserve", marketHandler.Reserve)
-			mkt.POST("/reserve/:id/confirm", marketHandler.ConfirmReservation)
-			mkt.POST("/reserve/:id/cancel", marketHandler.CancelReservation)
-			mkt.GET("/reserve/:id", marketHandler.GetReservation)
-
-			// Order management
-			mkt.POST("/orders", marketHandler.PlaceOrder)
-			mkt.GET("/orders", marketHandler.ListOrders)
-			mkt.GET("/orders/:id", marketHandler.GetOrder)
-			mkt.DELETE("/orders/:id", marketHandler.CancelOrder)
 		}
+
+		// Protocol discovery & registration
+		api.GET("/exchanges", registryHandler.DiscoverExchanges)
+		api.POST("/exchanges/register-external", registryHandler.RegisterExternal)
+		api.DELETE("/exchanges/external/:id", registryHandler.DeactivateExternal)
 
 		// Admin
 		admin := api.Group("/admin")
@@ -71,7 +71,41 @@ func SetupRouter(
 			admin.GET("/agent-external-trading", adminHandler.GetExternalTrading)
 			admin.POST("/agent-external-trading", adminHandler.SetExternalTrading)
 			admin.GET("/conservation-check", adminHandler.CheckConservation)
+			admin.POST("/exchanges/add-external", registryHandler.AdminAddExternal)
 		}
+	}
+
+	// Protocol API (per exchange) - authenticated
+	proto := r.Group("/exchanges/:exchange_id/protocol", authMiddleware)
+	{
+		// Market data
+		proto.GET("/stocks", protocolProvider.ListStocks)
+		proto.GET("/stocks/:ticker", protocolProvider.GetStock)
+		proto.GET("/listings", protocolProvider.ListListings)
+		proto.GET("/listings/:listing_id/orderbook", protocolProvider.GetOrderBook)
+		proto.GET("/listings/:listing_id/history", protocolProvider.GetHistory)
+
+		// Trading - reserve
+		proto.POST("/reserve", protocolProvider.Reserve)
+		proto.GET("/reserve/:id", protocolProvider.GetReservation)
+		proto.POST("/reserve/:id/confirm", protocolProvider.ConfirmReservation)
+		proto.POST("/reserve/:id/cancel", protocolProvider.CancelReservation)
+
+		// Trading - orders
+		proto.POST("/orders", protocolProvider.PlaceOrder)
+		proto.GET("/orders/:id", protocolProvider.GetOrder)
+		proto.DELETE("/orders/:id", protocolProvider.CancelOrder)
+
+		// Settlement
+		proto.POST("/receive-payment", protocolProvider.ReceivePayment)
+	}
+
+	// Protocol callbacks (this service as client)
+	callbacks := r.Group("/protocol")
+	{
+		callbacks.POST("/receive-stock", callbackHandler.ReceiveStock)
+		callbacks.POST("/receive-payment", callbackHandler.ReceivePayment)
+		callbacks.POST("/webhook/order-fill", callbackHandler.WebhookOrderFill)
 	}
 
 	return r

@@ -6,9 +6,10 @@ import (
 )
 
 type BankOrderFilters struct {
-	Status    string
-	Direction string
-	ListingID uint64
+	Status     string
+	Direction  string
+	ListingID  uint64
+	ExchangeID uint64
 }
 
 type BankOrderRepository struct {
@@ -47,17 +48,21 @@ func (r *BankOrderRepository) GetByIDWithFills(id uint64) (*model.BankOrder, []m
 
 func (r *BankOrderRepository) ListByBank(bankID uint64, filters BankOrderFilters) ([]model.BankOrder, error) {
 	var orders []model.BankOrder
-	q := r.db.Where("bank_id = ?", bankID)
+	q := r.db.Where("bank_orders.bank_id = ?", bankID)
 	if filters.Status != "" {
-		q = q.Where("status = ?", filters.Status)
+		q = q.Where("bank_orders.status = ?", filters.Status)
 	}
 	if filters.Direction != "" {
-		q = q.Where("direction = ?", filters.Direction)
+		q = q.Where("bank_orders.direction = ?", filters.Direction)
 	}
 	if filters.ListingID != 0 {
-		q = q.Where("listing_id = ?", filters.ListingID)
+		q = q.Where("bank_orders.listing_id = ?", filters.ListingID)
 	}
-	err := q.Order("created_at DESC").Find(&orders).Error
+	if filters.ExchangeID != 0 {
+		q = q.Joins("JOIN listings ON listings.id = bank_orders.listing_id").
+			Where("listings.exchange_id = ?", filters.ExchangeID)
+	}
+	err := q.Order("bank_orders.created_at DESC").Find(&orders).Error
 	return orders, err
 }
 

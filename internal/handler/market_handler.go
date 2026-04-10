@@ -147,6 +147,11 @@ func (h *MarketHandler) ListOrders(c *gin.Context) {
 			filters.ListingID = id
 		}
 	}
+	if eid := c.Query("exchange_id"); eid != "" {
+		if id, err := strconv.ParseUint(eid, 10, 64); err == nil {
+			filters.ExchangeID = id
+		}
+	}
 	results, err := h.marketService.ListOrders(bankID, filters)
 	if err != nil {
 		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", err.Error())

@@ -19,9 +19,11 @@ type SimulationLoop struct {
 	db               *gorm.DB
 	agentRepo        *repository.AgentRepository
 	listingRepo      *repository.ListingRepository
+	exchangeRepo     *repository.ExchangeRepository
 	obRepo           *repository.OrderBookRepository
 	bankOrderRepo    *repository.BankOrderRepository
 	dailyPriceRepo   *repository.ListingDailyPriceRepository
+	settingRepo      *repository.SystemSettingRepository
 	priceWriter      *PriceWriter
 	agents           map[string]Agent            // archetype → Agent implementation
 	tickInterval     time.Duration
@@ -34,9 +36,11 @@ func NewSimulationLoop(
 	db *gorm.DB,
 	agentRepo *repository.AgentRepository,
 	listingRepo *repository.ListingRepository,
+	exchangeRepo *repository.ExchangeRepository,
 	obRepo *repository.OrderBookRepository,
 	bankOrderRepo *repository.BankOrderRepository,
 	dailyPriceRepo *repository.ListingDailyPriceRepository,
+	settingRepo *repository.SystemSettingRepository,
 	priceWriter *PriceWriter,
 	agents map[string]Agent,
 	tickInterval time.Duration,
@@ -46,9 +50,11 @@ func NewSimulationLoop(
 		db:             db,
 		agentRepo:      agentRepo,
 		listingRepo:    listingRepo,
+		exchangeRepo:   exchangeRepo,
 		obRepo:         obRepo,
 		bankOrderRepo:  bankOrderRepo,
 		dailyPriceRepo: dailyPriceRepo,
+		settingRepo:    settingRepo,
 		priceWriter:    priceWriter,
 		agents:         agents,
 		tickInterval:   tickInterval,
@@ -84,6 +90,40 @@ func (s *SimulationLoop) tick(ctx context.Context) {
 	if err != nil {
 		log.Printf("WARN: sim tick: load listings: %v", err)
 		return
+	}
+
+	// Read exchange hours setting
+	hoursOverride := false
+	if val, err := s.settingRepo.Get("exchange_hours_enabled"); err == nil && val == "false" {
+		hoursOverride = true // override is ON → all exchanges act as 24/7
+	}
+
+	// Load all exchanges into a map
+	allExchanges, _ := s.exchangeRepo.ListAll()
+	exchangeMap := make(map[uint64]*model.StockExchange)
+	for i := range allExchanges {
+		exchangeMap[allExchanges[i].ID] = &allExchanges[i]
+	}
+
+	// Determine which listings are open for agent trading
+	now := time.Now()
+	openListings := make(map[uint64]bool)
+	for _, listing := range listings {
+		if hoursOverride {
+			openListings[listing.ID] = true
+			continue
+		}
+		if listing.SecurityType == "forex" {
+			weekday := now.Weekday()
+			openListings[listing.ID] = weekday != time.Saturday && weekday != time.Sunday
+			continue
+		}
+		exch, ok := exchangeMap[listing.ExchangeID]
+		if !ok {
+			openListings[listing.ID] = true
+			continue
+		}
+		openListings[listing.ID] = IsExchangeOpen(exch, now)
 	}
 
 	// 3. Build market data snapshots
@@ -137,6 +177,11 @@ func (s *SimulationLoop) tick(ctx context.Context) {
 
 		// Execute each action
 		for _, action := range actions {
+			// Skip if the listing's exchange is closed
+			if !openListings[action.ListingID] {
+				continue
+			}
+
 			direction := action.Direction // already "bid" or "ask"
 
 			entry := &model.OrderBookEntry{

@@ -12,6 +12,7 @@ import (
 
 	"github.com/market-simulator/internal/model"
 	"github.com/market-simulator/internal/orderbook"
+	"github.com/market-simulator/internal/protocol"
 	"github.com/market-simulator/internal/repository"
 )
 
@@ -259,6 +260,9 @@ func (s *SimulationLoop) tick(ctx context.Context) {
 	// Cleanup stale agent orders
 	s.cleanupStaleAgentOrders(5 * time.Minute)
 
+	// External exchange trading
+	s.tickExternalExchanges()
+
 	// Check for daily snapshot
 	today := time.Now().UTC().Truncate(24 * time.Hour)
 	if s.lastSnapshotDate.Before(today) {
@@ -323,6 +327,66 @@ func (s *SimulationLoop) checkBankOrderFills(trade *model.Trade) {
 	s.recordBankFillIfNeeded(trade, trade.BuyEntryID)
 	// Check sell entry
 	s.recordBankFillIfNeeded(trade, trade.SellEntryID)
+}
+
+// tickExternalExchanges allows agents to trade on registered external bank exchanges
+// when the admin switches are enabled.
+func (s *SimulationLoop) tickExternalExchanges() {
+	buyEnabled := false
+	sellEnabled := false
+	if val, err := s.settingRepo.Get("agent_external_buy_enabled"); err == nil && val == "true" {
+		buyEnabled = true
+	}
+	if val, err := s.settingRepo.Get("agent_external_sell_enabled"); err == nil && val == "true" {
+		sellEnabled = true
+	}
+	if !buyEnabled && !sellEnabled {
+		return
+	}
+
+	var externals []model.ExternalExchange
+	s.db.Where("active = true").Find(&externals)
+	if len(externals) == 0 {
+		return
+	}
+
+	allAgents, err := s.agentRepo.ListAll()
+	if err != nil || len(allAgents) == 0 {
+		return
+	}
+
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	externalCount := len(allAgents) / 20 // ~5%
+	if externalCount < 1 {
+		externalCount = 1
+	}
+	perm := rng.Perm(len(allAgents))
+
+	for i := 0; i < externalCount && i < len(perm); i++ {
+		agent := allAgents[perm[i]]
+		ext := externals[rng.Intn(len(externals))]
+		client := protocol.NewClient(ext.BaseURL, ext.ProtocolKey)
+
+		stocks, err := client.ListStocks()
+		if err != nil || len(stocks) == 0 {
+			continue
+		}
+
+		stock := stocks[rng.Intn(len(stocks))]
+
+		if buyEnabled && agent.AvailableCash().GreaterThan(stock.Price.Mul(decimal.NewFromInt(5))) {
+			qty := int64(1 + rng.Intn(5))
+			reservation, err := client.Reserve(stock.Ticker, "buy", qty)
+			if err != nil {
+				continue
+			}
+			if agent.AvailableCash().LessThan(reservation.TotalCost) {
+				_ = client.Cancel(reservation.ReservationID)
+				continue
+			}
+			log.Printf("agent %d reserved %d %s on external exchange %s", agent.ID, qty, stock.Ticker, ext.Name)
+		}
+	}
 }
 
 func (s *SimulationLoop) recordBankFillIfNeeded(trade *model.Trade, entryID uint64) {

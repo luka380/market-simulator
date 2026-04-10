@@ -26,6 +26,7 @@ func SetupRouter(
 		{
 			mkt.GET("/exchanges", exchangeHandler.List)
 			mkt.GET("/exchanges/:id", exchangeHandler.GetByID)
+			mkt.GET("/exchanges/:id/listings", exchangeHandler.ListListings)
 
 			mkt.GET("/stocks", securityHandler.ListStocks)
 			mkt.GET("/stocks/:ticker", securityHandler.GetStock)
@@ -65,6 +66,8 @@ func SetupRouter(
 			admin.POST("/simulation/speed", adminHandler.SetSpeed)
 			admin.GET("/agents", adminHandler.ListAgents)
 			admin.GET("/stats", adminHandler.GetStats)
+			admin.GET("/fast-mode", adminHandler.GetFastMode)
+			admin.POST("/fast-mode", adminHandler.SetFastMode)
 		}
 	}
 

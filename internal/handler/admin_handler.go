@@ -57,3 +57,27 @@ func (h *AdminHandler) GetStats(c *gin.Context) {
 	}
 	middleware.ApiSuccess(c, stats)
 }
+
+func (h *AdminHandler) GetFastMode(c *gin.Context) {
+	multiplier, err := h.adminSvc.GetFastMode()
+	if err != nil {
+		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", err.Error())
+		return
+	}
+	middleware.ApiSuccess(c, gin.H{"fast_mode_multiplier": multiplier})
+}
+
+func (h *AdminHandler) SetFastMode(c *gin.Context) {
+	var req struct {
+		Multiplier float64 `json:"multiplier" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", err.Error())
+		return
+	}
+	if err := h.adminSvc.SetFastMode(req.Multiplier); err != nil {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", err.Error())
+		return
+	}
+	middleware.ApiSuccess(c, gin.H{"fast_mode_multiplier": req.Multiplier})
+}

@@ -81,3 +81,22 @@ type AgentSummary struct {
 	Archetype string `json:"archetype"`
 	Count     int64  `json:"count"`
 }
+
+func (s *AdminService) GetFastMode() (float64, error) {
+	val, err := s.settingRepo.Get("fast_mode_multiplier")
+	if err != nil {
+		return 1.0, nil
+	}
+	parsed, err := strconv.ParseFloat(val, 64)
+	if err != nil {
+		return 1.0, nil
+	}
+	return parsed, nil
+}
+
+func (s *AdminService) SetFastMode(multiplier float64) error {
+	if multiplier < 0.1 || multiplier > 10.0 {
+		return fmt.Errorf("multiplier must be between 0.1 and 10.0")
+	}
+	return s.settingRepo.Set("fast_mode_multiplier", strconv.FormatFloat(multiplier, 'f', 2, 64))
+}

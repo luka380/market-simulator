@@ -72,63 +72,7 @@ func main() {
 		}
 	}
 
-	// Seed exchanges
-	count, err := seed.LoadExchangesFromCSV(db, "data/ISO10383_MIC.csv")
-	if err != nil {
-		log.Printf("WARNING: exchange seeding: %v", err)
-	} else {
-		log.Printf("seeded %d exchanges", count)
-	}
-
-	// Seed stocks
-	stockCount, err := seed.SeedStocks(db, cfg.SeedStockCount)
-	if err != nil {
-		log.Printf("WARNING: stock seeding: %v", err)
-	} else {
-		log.Printf("seeded %d stocks", stockCount)
-	}
-
-	// Seed futures
-	futuresCount, err := seed.SeedFutures(db, cfg.SeedFuturesCount)
-	if err != nil {
-		log.Printf("WARNING: futures seeding: %v", err)
-	} else {
-		log.Printf("seeded %d futures contracts", futuresCount)
-	}
-
-	// Seed forex pairs
-	forexCount, err := seed.SeedForexPairs(db)
-	if err != nil {
-		log.Printf("WARNING: forex seeding: %v", err)
-	} else {
-		log.Printf("seeded %d forex pairs", forexCount)
-	}
-
-	// Seed options (for top 50 stocks)
-	optionCount, err := seed.SeedOptions(db, 50)
-	if err != nil {
-		log.Printf("WARNING: option seeding: %v", err)
-	} else {
-		log.Printf("seeded %d options", optionCount)
-	}
-
-	// Seed listings for all securities
-	listingCount, err := seed.SeedListings(db)
-	if err != nil {
-		log.Printf("WARNING: listing seeding: %v", err)
-	} else {
-		log.Printf("seeded %d listings", listingCount)
-	}
-
-	// Seed agents
-	agentCount, err := seed.SeedAgents(db, cfg.SeedAgentCount)
-	if err != nil {
-		log.Printf("WARNING: agent seeding: %v", err)
-	} else {
-		log.Printf("seeded %d agents", agentCount)
-	}
-
-	// Repositories
+	// Repositories (created before seeding so API can start immediately)
 	exchangeRepo := repository.NewExchangeRepository(db)
 	stockRepo := repository.NewStockRepository(db)
 	futuresRepo := repository.NewFuturesRepository(db)
@@ -147,26 +91,10 @@ func main() {
 	// Matching engine
 	engine := orderbook.NewEngine(db, obRepo, tradeRepo, listingRepo, agentRepo)
 
-	// Seed order books (must be after engine and agents)
-	if err := seed.SeedOrderBooks(db, engine); err != nil {
-		log.Printf("WARNING: order book seeding: %v", err)
-	} else {
-		log.Println("order book seeded")
-	}
-
 	// Connect InfluxDB (graceful degradation)
 	var influxClient *influx.Client
 	influxClient = influx.NewClient(cfg.InfluxURL, cfg.InfluxToken, cfg.InfluxOrg, cfg.InfluxBucket)
 	log.Println("InfluxDB client initialized")
-
-	// Seed InfluxDB history
-	var allListings []model.Listing
-	db.Find(&allListings)
-	if err := seed.SeedHistory(influxClient, allListings, cfg.SeedHistoryDays); err != nil {
-		log.Printf("WARNING: history seeding: %v", err)
-	} else {
-		log.Printf("seeded %d days of price history", cfg.SeedHistoryDays)
-	}
 
 	// Connect Redis (graceful degradation)
 	var redisCache *cache.RedisCache
@@ -222,29 +150,100 @@ func main() {
 		Handler: r,
 	}
 
-	// Start background loops
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go marketSvc.StartExpiryLoop(ctx)
-
-	// Start simulation loop
-	priceWriter := simulation.NewPriceWriter(influxClient)
-	agentImpls := map[string]simulation.Agent{
-		"market_maker":   &simulation.MarketMakerAgent{},
-		"day_trader":     &simulation.DayTraderAgent{},
-		"institutional":  simulation.NewInstitutionalAgent(),
-		"trend_follower": &simulation.TrendFollowerAgent{},
-	}
-	tickInterval := time.Duration(cfg.SimulationTickSeconds) * time.Second
-	simLoop := simulation.NewSimulationLoop(engine, db, agentRepo, listingRepo, exchangeRepo, obRepo, bankOrderRepo, dailyPriceRepo, settingRepo, priceWriter, agentImpls, tickInterval, wsManager, stockRepo)
-	go simLoop.Start(ctx)
-
-	// Start server in goroutine
+	// Start HTTP server immediately (API available while seeding runs in background)
 	go func() {
 		log.Printf("listening on :%s", cfg.HTTPPort)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("server error: %v", err)
 		}
+	}()
+
+	// Start background loops
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go marketSvc.StartExpiryLoop(ctx)
+
+	// Run seeding in background goroutine
+	go func() {
+		log.Println("seeding started (API is already available)...")
+
+		count, err := seed.LoadExchangesFromCSV(db, "data/ISO10383_MIC.csv")
+		if err != nil {
+			log.Printf("WARNING: exchange seeding: %v", err)
+		} else {
+			log.Printf("seeded %d exchanges", count)
+		}
+
+		stockCount, err := seed.SeedStocks(db, cfg.SeedStockCount)
+		if err != nil {
+			log.Printf("WARNING: stock seeding: %v", err)
+		} else {
+			log.Printf("seeded %d stocks", stockCount)
+		}
+
+		futuresCount, err := seed.SeedFutures(db, cfg.SeedFuturesCount)
+		if err != nil {
+			log.Printf("WARNING: futures seeding: %v", err)
+		} else {
+			log.Printf("seeded %d futures contracts", futuresCount)
+		}
+
+		forexCount, err := seed.SeedForexPairs(db)
+		if err != nil {
+			log.Printf("WARNING: forex seeding: %v", err)
+		} else {
+			log.Printf("seeded %d forex pairs", forexCount)
+		}
+
+		optionCount, err := seed.SeedOptions(db, 50)
+		if err != nil {
+			log.Printf("WARNING: option seeding: %v", err)
+		} else {
+			log.Printf("seeded %d options", optionCount)
+		}
+
+		listingCount, err := seed.SeedListings(db)
+		if err != nil {
+			log.Printf("WARNING: listing seeding: %v", err)
+		} else {
+			log.Printf("seeded %d listings", listingCount)
+		}
+
+		agentCount, err := seed.SeedAgents(db, cfg.SeedAgentCount)
+		if err != nil {
+			log.Printf("WARNING: agent seeding: %v", err)
+		} else {
+			log.Printf("seeded %d agents", agentCount)
+		}
+
+		if err := seed.SeedOrderBooks(db, engine); err != nil {
+			log.Printf("WARNING: order book seeding: %v", err)
+		} else {
+			log.Println("order book seeded")
+		}
+
+		var allListings []model.Listing
+		db.Find(&allListings)
+		if err := seed.SeedHistory(influxClient, allListings, cfg.SeedHistoryDays); err != nil {
+			log.Printf("WARNING: history seeding: %v", err)
+		} else {
+			log.Printf("seeded %d days of price history", cfg.SeedHistoryDays)
+		}
+
+		log.Println("seeding complete!")
+
+		// Start simulation loop after seeding finishes
+		priceWriter := simulation.NewPriceWriter(influxClient)
+		agentImpls := map[string]simulation.Agent{
+			"market_maker":   &simulation.MarketMakerAgent{},
+			"day_trader":     &simulation.DayTraderAgent{},
+			"institutional":  simulation.NewInstitutionalAgent(),
+			"trend_follower": &simulation.TrendFollowerAgent{},
+		}
+		tickInterval := time.Duration(cfg.SimulationTickSeconds) * time.Second
+		simLoop := simulation.NewSimulationLoop(engine, db, agentRepo, listingRepo, exchangeRepo, obRepo, bankOrderRepo, dailyPriceRepo, settingRepo, priceWriter, agentImpls, tickInterval, wsManager, stockRepo)
+		go simLoop.Start(ctx)
+		log.Println("simulation loop started")
 	}()
 
 	// Graceful shutdown

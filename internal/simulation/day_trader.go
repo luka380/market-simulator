@@ -1,6 +1,7 @@
 package simulation
 
 import (
+	"math"
 	"math/rand"
 
 	"github.com/market-simulator/internal/model"
@@ -88,7 +89,24 @@ func (a *DayTraderAgent) Decide(agent *model.SimAgent, holdings []model.SimAgent
 			continue
 		}
 
+		bias := WealthBias(agent)
+
 		if lastPrice.GreaterThan(avg) {
+			// Trending up: normally buy
+			// But wealthy agents sometimes sell instead to distribute wealth
+			if bias > 0.3 && rand.Float64() < float64(bias)*0.5 {
+				// Wealthy: sell some holdings instead
+				held := holdingsMap[listingID]
+				if held > 0 {
+					sellQty := int64(math.Min(float64(held), float64(5)*fastMultiplier))
+					if sellQty > 0 {
+						actions = append(actions, AgentAction{
+							ListingID: listingID, Direction: "ask", OrderType: "market", Quantity: sellQty,
+						})
+					}
+				}
+				continue
+			}
 			// Trending up: buy limit, offset scaled by fast multiplier
 			buyOffset := 1.0 + 0.001*fastMultiplier
 			buyPrice := lastPrice.Mul(decimal.NewFromFloat(buyOffset))
@@ -113,6 +131,10 @@ func (a *DayTraderAgent) Decide(agent *model.SimAgent, holdings []model.SimAgent
 			})
 		} else if lastPrice.LessThan(avg) {
 			// Trending down: sell if holding
+			// Poor agents sometimes skip selling to preserve cash
+			if bias < -0.3 && rand.Float64() < float64(-bias)*0.4 {
+				continue
+			}
 			held := holdingsMap[listingID]
 			if held <= 0 {
 				continue

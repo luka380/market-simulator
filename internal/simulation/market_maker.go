@@ -93,19 +93,16 @@ func (a *MarketMakerAgent) Decide(
 			continue
 		}
 
+		// Wealth bias: wealthy agents sell more, poor agents buy more
+		bias := WealthBias(agent)
+
 		// 15% chance: place a market order to cross the spread and create a trade
 		if rand.Intn(100) < 15 {
 			crossQty := int64(1 + rand.Intn(5))
-			if rand.Intn(2) == 0 {
-				// Market buy — crosses the ask
-				actions = append(actions, AgentAction{
-					ListingID: h.ListingID,
-					Direction: "bid",
-					OrderType: "market",
-					Quantity:  crossQty,
-				})
-			} else if availableQty > 0 {
-				// Market sell — crosses the bid
+			// Wealthy agents more likely to sell (spend down), poor agents more likely to buy
+			sellChance := 50 + int(bias*40) // 50% base, +/-40% based on wealth
+			if rand.Intn(100) < sellChance && availableQty > 0 {
+				// Market sell
 				if crossQty > availableQty {
 					crossQty = availableQty
 				}
@@ -115,7 +112,37 @@ func (a *MarketMakerAgent) Decide(
 					OrderType: "market",
 					Quantity:  crossQty,
 				})
+			} else {
+				// Market buy
+				actions = append(actions, AgentAction{
+					ListingID: h.ListingID,
+					Direction: "bid",
+					OrderType: "market",
+					Quantity:  crossQty,
+				})
 			}
+		}
+
+		// Adjust bid/ask quantities based on wealth bias
+		bidQtyAdj := qty
+		askQtyAdj := askQty
+		if bias > 0 {
+			// Wealthy: increase ask quantity, decrease bid quantity
+			askQtyAdj = int64(float64(askQty) * (1.0 + bias))
+			bidQtyAdj = int64(float64(qty) * (1.0 - bias*0.5))
+		} else if bias < 0 {
+			// Poor: decrease ask quantity, increase bid quantity
+			askQtyAdj = int64(float64(askQty) * (1.0 + bias*0.5))
+			bidQtyAdj = int64(float64(qty) * (1.0 - bias))
+		}
+		if bidQtyAdj < 1 {
+			bidQtyAdj = 1
+		}
+		if askQtyAdj < 1 {
+			askQtyAdj = 1
+		}
+		if askQtyAdj > availableQty {
+			askQtyAdj = availableQty
 		}
 
 		actions = append(actions, AgentAction{
@@ -123,7 +150,7 @@ func (a *MarketMakerAgent) Decide(
 			Direction: "bid",
 			OrderType: "limit",
 			Price:     bidPrice,
-			Quantity:  qty,
+			Quantity:  bidQtyAdj,
 		})
 
 		actions = append(actions, AgentAction{
@@ -131,7 +158,7 @@ func (a *MarketMakerAgent) Decide(
 			Direction: "ask",
 			OrderType: "limit",
 			Price:     askPrice,
-			Quantity:  askQty,
+			Quantity:  askQtyAdj,
 		})
 	}
 

@@ -5,6 +5,43 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+// WealthBias returns a value between -1.0 and 1.0 indicating how wealthy the
+// agent is relative to their archetype's expected cash range.
+// Positive = wealthier than average (should sell more / buy less)
+// Negative = poorer than average (should buy less / sell more)
+// This creates mean reversion in agent wealth.
+func WealthBias(agent *model.SimAgent) float64 {
+	// Midpoint cash by archetype
+	midpoints := map[string]float64{
+		"market_maker":   5_500_000,
+		"day_trader":     550_000,
+		"institutional":  27_500_000,
+		"trend_follower": 2_750_000,
+	}
+
+	mid, ok := midpoints[agent.Archetype]
+	if !ok || mid == 0 {
+		return 0
+	}
+
+	cash := agent.CashBalance.InexactFloat64()
+	// How far from midpoint as a ratio: >1 means richer, <1 means poorer
+	ratio := cash / mid
+
+	// Clamp to [-1, 1] range using tanh-like mapping
+	// ratio=2 → bias≈0.5 (moderately wealthy, sell more)
+	// ratio=0.5 → bias≈-0.5 (moderately poor, sell less)
+	// ratio=1 → bias≈0 (normal)
+	bias := (ratio - 1.0) / (ratio + 1.0)
+	if bias > 1.0 {
+		bias = 1.0
+	}
+	if bias < -1.0 {
+		bias = -1.0
+	}
+	return bias
+}
+
 // AgentAction represents a single order action emitted by an agent for one tick.
 type AgentAction struct {
 	ListingID uint64

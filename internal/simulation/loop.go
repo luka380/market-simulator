@@ -204,10 +204,6 @@ func (s *SimulationLoop) tick(ctx context.Context) {
 		// Get agent decisions
 		actions := agentImpl.Decide(&agent, holdings, marketData, fastMultiplier)
 
-		if len(actions) > 0 {
-			log.Printf("DEBUG: agent %d (%s) produced %d actions", agent.ID, agent.Archetype, len(actions))
-		}
-
 		// Execute each action
 		for _, action := range actions {
 			// Skip if the listing's exchange is closed
@@ -233,7 +229,6 @@ func (s *SimulationLoop) tick(ctx context.Context) {
 
 			_, trades, err := s.engine.SubmitOrder(entry)
 			if err != nil {
-				log.Printf("WARN: agent %d order rejected: %v", agent.ID, err)
 				continue
 			}
 

@@ -11,6 +11,7 @@ import (
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	"github.com/market-simulator/internal/cache"
 	"github.com/market-simulator/internal/config"
@@ -31,7 +32,9 @@ func main() {
 	log.Println("Market Simulator starting...")
 
 	// Connect to PostgreSQL
-	db, err := gorm.Open(postgres.Open(cfg.DSN()), &gorm.Config{})
+	db, err := gorm.Open(postgres.Open(cfg.DSN()), &gorm.Config{
+		Logger: logger.Default.LogMode(logger.Silent),
+	})
 	if err != nil {
 		log.Fatalf("failed to connect to database: %v", err)
 	}

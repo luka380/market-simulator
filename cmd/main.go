@@ -110,7 +110,7 @@ func main() {
 	// Services
 	exchangeSvc := service.NewExchangeService(exchangeRepo, listingRepo)
 	securitySvc := service.NewSecurityService(stockRepo, futuresRepo, forexRepo, optionRepo, listingRepo)
-	listingSvc := service.NewListingService(listingRepo)
+	listingSvc := service.NewListingService(listingRepo, stockRepo, futuresRepo, forexRepo, optionRepo, exchangeRepo)
 	resTTL := time.Duration(cfg.ReservationTTLSeconds) * time.Second
 	marketSvc := service.NewMarketService(engine, db, obRepo, resRepo, bankOrderRepo, resTTL)
 	dailyPriceRepo := repository.NewListingDailyPriceRepository(db)

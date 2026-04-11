@@ -198,7 +198,7 @@ func main() {
 			log.Printf("seeded %d forex pairs", forexCount)
 		}
 
-		optionCount, err := seed.SeedOptions(db, 50)
+		optionCount, err := seed.SeedOptions(db, 30)
 		if err != nil {
 			log.Printf("WARNING: option seeding: %v", err)
 		} else {

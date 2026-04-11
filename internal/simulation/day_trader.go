@@ -61,18 +61,13 @@ func (a *DayTraderAgent) Decide(agent *model.SimAgent, holdings []model.SimAgent
 	}
 
 	for listingID, snap := range marketData {
-		// Act on ~50% of listings
-		if rand.Intn(2) == 0 {
-			continue
-		}
-
-		// Skip based on activity threshold (scaled by fast multiplier)
+		// Act on ~25% of listings, scaled by fast multiplier
 		if rand.Intn(activityThreshold) != 0 {
 			continue
 		}
 
 		ticks := snap.PriceTicks
-		if len(ticks) < 5 {
+		if len(ticks) < 2 {
 			continue
 		}
 

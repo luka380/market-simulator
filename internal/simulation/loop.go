@@ -149,13 +149,23 @@ func (s *SimulationLoop) tick(ctx context.Context) {
 			ba = *bestAsk
 		}
 
+		// Bootstrap price ticks from listing price if empty
+		ticks := s.priceTicks[listing.ID]
+		if len(ticks) == 0 && !listing.Price.IsZero() {
+			// Seed with 10 copies of the current price so agents can start analyzing immediately
+			for j := 0; j < 10; j++ {
+				ticks = append(ticks, listing.Price)
+			}
+			s.priceTicks[listing.ID] = ticks
+		}
+
 		marketData[listing.ID] = ListingSnapshot{
 			ListingID:  listing.ID,
 			BestBid:    bb,
 			BestAsk:    ba,
 			LastPrice:  listing.Price,
 			Volume:     listing.Volume,
-			PriceTicks: s.priceTicks[listing.ID],
+			PriceTicks: ticks,
 		}
 	}
 
@@ -194,6 +204,10 @@ func (s *SimulationLoop) tick(ctx context.Context) {
 		// Get agent decisions
 		actions := agentImpl.Decide(&agent, holdings, marketData, fastMultiplier)
 
+		if len(actions) > 0 {
+			log.Printf("DEBUG: agent %d (%s) produced %d actions", agent.ID, agent.Archetype, len(actions))
+		}
+
 		// Execute each action
 		for _, action := range actions {
 			// Skip if the listing's exchange is closed
@@ -219,6 +233,7 @@ func (s *SimulationLoop) tick(ctx context.Context) {
 
 			_, trades, err := s.engine.SubmitOrder(entry)
 			if err != nil {
+				log.Printf("WARN: agent %d order rejected: %v", agent.ID, err)
 				continue
 			}
 

@@ -2,6 +2,7 @@ package simulation
 
 import (
 	"math"
+	"math/rand"
 
 	"github.com/market-simulator/internal/model"
 	"github.com/shopspring/decimal"
@@ -90,6 +91,31 @@ func (a *MarketMakerAgent) Decide(
 			// Only post the bid
 			actions = append(actions, AgentAction{ListingID: h.ListingID, Direction: "bid", OrderType: "limit", Price: bidPrice, Quantity: qty})
 			continue
+		}
+
+		// 15% chance: place a market order to cross the spread and create a trade
+		if rand.Intn(100) < 15 {
+			crossQty := int64(1 + rand.Intn(5))
+			if rand.Intn(2) == 0 {
+				// Market buy — crosses the ask
+				actions = append(actions, AgentAction{
+					ListingID: h.ListingID,
+					Direction: "bid",
+					OrderType: "market",
+					Quantity:  crossQty,
+				})
+			} else if availableQty > 0 {
+				// Market sell — crosses the bid
+				if crossQty > availableQty {
+					crossQty = availableQty
+				}
+				actions = append(actions, AgentAction{
+					ListingID: h.ListingID,
+					Direction: "ask",
+					OrderType: "market",
+					Quantity:  crossQty,
+				})
+			}
 		}
 
 		actions = append(actions, AgentAction{

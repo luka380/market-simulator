@@ -290,14 +290,8 @@ func (h *WSHandler) handleListListings(wsConn *WSConnection, req *WSRequest) {
 
 	var result []ProtocolListing
 	for _, l := range listings {
-		ticker := ""
-		if l.SecurityType == "stock" {
-			if s, err := h.provider.stockRepo.GetByID(l.SecurityID); err == nil {
-				ticker = s.Ticker
-			}
-		}
 		result = append(result, ProtocolListing{
-			ListingID: l.ID, Ticker: ticker, SecurityType: l.SecurityType,
+			ListingID: l.ID, Ticker: h.provider.resolveTicker(l.SecurityID, l.SecurityType), SecurityType: l.SecurityType,
 			Price: l.Price, High: l.High, Low: l.Low, Volume: l.Volume, Change: l.Change,
 		})
 	}
@@ -437,7 +431,20 @@ func (h *WSHandler) handleGetReservation(wsConn *WSConnection, req *WSRequest) {
 		return
 	}
 
-	h.sendResult(wsConn, req.ID, map[string]interface{}{"reservation": res, "matches": matches})
+	// Resolve ticker and exchange context
+	ticker := ""
+	exchangeName := ""
+	if listing, lerr := h.provider.listingRepo.GetByID(res.ListingID); lerr == nil {
+		ticker = h.provider.resolveTicker(listing.SecurityID, listing.SecurityType)
+		exchangeName = h.provider.resolveExchangeName(listing.ExchangeID)
+	}
+
+	h.sendResult(wsConn, req.ID, map[string]interface{}{
+		"reservation":   res,
+		"matches":       matches,
+		"ticker":        ticker,
+		"exchange_name": exchangeName,
+	})
 }
 
 func (h *WSHandler) handleConfirmReservation(wsConn *WSConnection, req *WSRequest) {
@@ -554,7 +561,7 @@ func (h *WSHandler) handleGetOrder(wsConn *WSConnection, req *WSRequest) {
 
 	h.sendResult(wsConn, req.ID, OrderResponse{
 		OrderID: result.OrderID, Status: result.Status, Direction: result.Direction,
-		OrderType: result.OrderType, ListingID: result.ListingID,
+		OrderType: result.OrderType, Ticker: result.Ticker, ListingID: result.ListingID,
 		Quantity: result.Quantity, FilledQuantity: result.FilledQuantity,
 		RemainingQuantity: result.RemainingQuantity, LimitValue: result.LimitValue,
 		StopValue: result.StopValue, Fills: fills, TotalFilledCost: result.TotalFilledCost,

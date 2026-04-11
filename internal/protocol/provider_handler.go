@@ -15,26 +15,38 @@ import (
 )
 
 type ProviderHandler struct {
-	listingRepo *repository.ListingRepository
-	stockRepo   *repository.StockRepository
-	obRepo      *repository.OrderBookRepository
-	historySvc  *service.HistoryService
-	marketSvc   *service.MarketService
-	bankRepo    *repository.BankRepository
+	listingRepo  *repository.ListingRepository
+	stockRepo    *repository.StockRepository
+	futuresRepo  *repository.FuturesRepository
+	forexRepo    *repository.ForexRepository
+	optionRepo   *repository.OptionRepository
+	exchangeRepo *repository.ExchangeRepository
+	obRepo       *repository.OrderBookRepository
+	historySvc   *service.HistoryService
+	marketSvc    *service.MarketService
+	bankRepo     *repository.BankRepository
 }
 
 func NewProviderHandler(
 	listingRepo *repository.ListingRepository,
 	stockRepo *repository.StockRepository,
+	futuresRepo *repository.FuturesRepository,
+	forexRepo *repository.ForexRepository,
+	optionRepo *repository.OptionRepository,
+	exchangeRepo *repository.ExchangeRepository,
 	obRepo *repository.OrderBookRepository,
 	historySvc *service.HistoryService,
 	marketSvc *service.MarketService,
 	bankRepo *repository.BankRepository,
 ) *ProviderHandler {
 	return &ProviderHandler{
-		listingRepo: listingRepo,
-		stockRepo:   stockRepo,
-		obRepo:      obRepo,
+		listingRepo:  listingRepo,
+		stockRepo:    stockRepo,
+		futuresRepo:  futuresRepo,
+		forexRepo:    forexRepo,
+		optionRepo:   optionRepo,
+		exchangeRepo: exchangeRepo,
+		obRepo:       obRepo,
 		historySvc:   historySvc,
 		marketSvc:    marketSvc,
 		bankRepo:     bankRepo,
@@ -147,20 +159,13 @@ func (h *ProviderHandler) ListListings(c *gin.Context) {
 	for _, listing := range listings {
 		pl := ProtocolListing{
 			ListingID:    listing.ID,
+			Ticker:       h.resolveTicker(listing.SecurityID, listing.SecurityType),
 			SecurityType: listing.SecurityType,
 			Price:        listing.Price,
 			High:         listing.High,
 			Low:          listing.Low,
 			Volume:       listing.Volume,
 			Change:       listing.Change,
-		}
-
-		// For stocks, resolve the ticker from the stock table
-		if listing.SecurityType == "stock" {
-			stock, err := h.stockRepo.GetByID(listing.SecurityID)
-			if err == nil {
-				pl.Ticker = stock.Ticker
-			}
 		}
 
 		result = append(result, pl)
@@ -212,13 +217,7 @@ func (h *ProviderHandler) GetOrderBook(c *gin.Context) {
 	}
 
 	// Resolve ticker for response
-	ticker := ""
-	if listing.SecurityType == "stock" {
-		stock, err := h.stockRepo.GetByID(listing.SecurityID)
-		if err == nil {
-			ticker = stock.Ticker
-		}
-	}
+	ticker := h.resolveTicker(listing.SecurityID, listing.SecurityType)
 
 	middleware.ApiSuccess(c, OrderBookResponse{
 		ListingID:   listingID,
@@ -404,7 +403,20 @@ func (h *ProviderHandler) GetReservation(c *gin.Context) {
 		return
 	}
 
-	middleware.ApiSuccess(c, gin.H{"reservation": res, "matches": matches})
+	// Resolve ticker and exchange context for the reservation's listing
+	ticker := ""
+	exchangeName := ""
+	if listing, lerr := h.listingRepo.GetByID(res.ListingID); lerr == nil {
+		ticker = h.resolveTicker(listing.SecurityID, listing.SecurityType)
+		exchangeName = h.resolveExchangeName(listing.ExchangeID)
+	}
+
+	middleware.ApiSuccess(c, gin.H{
+		"reservation":   res,
+		"matches":       matches,
+		"ticker":        ticker,
+		"exchange_name": exchangeName,
+	})
 }
 
 // ConfirmReservation confirms a pending reservation.
@@ -594,7 +606,7 @@ func (h *ProviderHandler) GetOrder(c *gin.Context) {
 		Status:            result.Status,
 		Direction:         result.Direction,
 		OrderType:         result.OrderType,
-		Ticker:            "",
+		Ticker:            result.Ticker,
 		ListingID:         result.ListingID,
 		Quantity:          result.Quantity,
 		FilledQuantity:    result.FilledQuantity,
@@ -627,6 +639,37 @@ func (h *ProviderHandler) CancelOrder(c *gin.Context) {
 	}
 
 	middleware.ApiSuccess(c, gin.H{"status": "cancelled"})
+}
+
+// resolveTicker resolves the ticker symbol for any security type.
+func (h *ProviderHandler) resolveTicker(securityID uint64, securityType string) string {
+	switch securityType {
+	case "stock":
+		if stock, err := h.stockRepo.GetByID(securityID); err == nil {
+			return stock.Ticker
+		}
+	case "futures":
+		if fc, err := h.futuresRepo.GetByID(securityID); err == nil {
+			return fc.Ticker
+		}
+	case "forex":
+		if fp, err := h.forexRepo.GetByID(securityID); err == nil {
+			return fp.Ticker
+		}
+	case "option":
+		if opt, err := h.optionRepo.GetByID(securityID); err == nil {
+			return opt.Ticker
+		}
+	}
+	return ""
+}
+
+// resolveExchangeName resolves the exchange acronym for an exchange ID.
+func (h *ProviderHandler) resolveExchangeName(exchangeID uint64) string {
+	if exch, err := h.exchangeRepo.GetByID(exchangeID); err == nil {
+		return exch.Acronym
+	}
+	return ""
 }
 
 // ReceivePayment handles POST /exchanges/:exchange_id/protocol/receive-payment

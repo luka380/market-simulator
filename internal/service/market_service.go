@@ -45,7 +45,10 @@ func NewMarketService(
 
 type ReserveResult struct {
 	ReservationID   uint64          `json:"reservation_id"`
+	ListingID       uint64          `json:"listing_id"`
 	Direction       string          `json:"direction"`
+	Ticker          string          `json:"ticker"`
+	ExchangeName    string          `json:"exchange_name"`
 	TotalQuantity   int64           `json:"total_quantity"`
 	TotalPrice      decimal.Decimal `json:"total_price"`
 	ExpiresAt       time.Time       `json:"expires_at"`
@@ -173,9 +176,13 @@ func (s *MarketService) Reserve(bankID, listingID uint64, direction string, quan
 			costDelta = fmt.Sprintf("+%s", totalPrice.StringFixed(2))
 		}
 
+		ticker, exchangeName := s.resolveListing(listingID)
 		result = &ReserveResult{
 			ReservationID:   reservation.ID,
+			ListingID:       listingID,
 			Direction:       direction,
+			Ticker:          ticker,
+			ExchangeName:    exchangeName,
 			TotalQuantity:   quantity,
 			TotalPrice:      totalPrice,
 			ExpiresAt:       expiresAt,
@@ -349,6 +356,8 @@ type BankOrderResult struct {
 	OrderID           uint64           `json:"order_id"`
 	BankID            uint64           `json:"bank_id"`
 	ListingID         uint64           `json:"listing_id"`
+	Ticker            string           `json:"ticker"`
+	ExchangeName      string           `json:"exchange_name"`
 	Status            string           `json:"status"`
 	Direction         string           `json:"direction"`
 	OrderType         string           `json:"order_type"`
@@ -559,10 +568,14 @@ func (s *MarketService) buildOrderResult(order *model.BankOrder, fills []FillRes
 		costDelta = fmt.Sprintf("+%s", totalCost.StringFixed(2))
 	}
 
+	ticker, exchangeName := s.resolveListing(order.ListingID)
+
 	return &BankOrderResult{
 		OrderID:           order.ID,
 		BankID:            order.BankID,
 		ListingID:         order.ListingID,
+		Ticker:            ticker,
+		ExchangeName:      exchangeName,
 		Status:            order.Status,
 		Direction:         order.Direction,
 		OrderType:         order.OrderType,
@@ -579,4 +592,39 @@ func (s *MarketService) buildOrderResult(order *model.BankOrder, fills []FillRes
 		CreatedAt:         order.CreatedAt,
 		UpdatedAt:         order.UpdatedAt,
 	}
+}
+
+// resolveListing looks up a listing by ID and resolves its ticker and exchange name.
+func (s *MarketService) resolveListing(listingID uint64) (ticker, exchangeName string) {
+	var listing model.Listing
+	if s.db.First(&listing, listingID).Error != nil {
+		return "", ""
+	}
+	switch listing.SecurityType {
+	case "stock":
+		var stock model.Stock
+		if s.db.First(&stock, listing.SecurityID).Error == nil {
+			ticker = stock.Ticker
+		}
+	case "futures":
+		var fc model.FuturesContract
+		if s.db.First(&fc, listing.SecurityID).Error == nil {
+			ticker = fc.Ticker
+		}
+	case "forex":
+		var fp model.ForexPair
+		if s.db.First(&fp, listing.SecurityID).Error == nil {
+			ticker = fp.Ticker
+		}
+	case "option":
+		var opt model.Option
+		if s.db.First(&opt, listing.SecurityID).Error == nil {
+			ticker = opt.Ticker
+		}
+	}
+	var exch model.StockExchange
+	if s.db.First(&exch, listing.ExchangeID).Error == nil {
+		exchangeName = exch.Acronym
+	}
+	return
 }

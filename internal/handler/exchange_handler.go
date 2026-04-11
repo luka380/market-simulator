@@ -7,16 +7,18 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/market-simulator/internal/middleware"
+	"github.com/market-simulator/internal/repository"
 	"github.com/market-simulator/internal/service"
 	"gorm.io/gorm"
 )
 
 type ExchangeHandler struct {
-	service *service.ExchangeService
+	service    *service.ExchangeService
+	listingSvc *service.ListingService
 }
 
-func NewExchangeHandler(svc *service.ExchangeService) *ExchangeHandler {
-	return &ExchangeHandler{service: svc}
+func NewExchangeHandler(svc *service.ExchangeService, listingSvc *service.ListingService) *ExchangeHandler {
+	return &ExchangeHandler{service: svc, listingSvc: listingSvc}
 }
 
 // List returns all stock exchanges.
@@ -61,7 +63,11 @@ func (h *ExchangeHandler) ListListings(c *gin.Context) {
 	page, perPage := parsePage(c)
 	securityType := c.Query("security_type")
 
-	listings, total, err := h.service.ListListingsByExchange(id, securityType, page, perPage)
+	filters := repository.ListingFilters{
+		ExchangeID:   id,
+		SecurityType: securityType,
+	}
+	listings, total, err := h.listingSvc.ListListings(page, perPage, filters)
 	if err != nil {
 		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", "failed to fetch listings")
 		return

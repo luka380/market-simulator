@@ -8,6 +8,7 @@ import (
 
 	influxdb2 "github.com/influxdata/influxdb-client-go/v2"
 	"github.com/influxdata/influxdb-client-go/v2/api"
+	"github.com/influxdata/influxdb-client-go/v2/api/write"
 )
 
 // PricePoint represents a single price event to be written to InfluxDB.
@@ -77,17 +78,33 @@ func (c *Client) WritePrice(listingID uint64, price, high, low float64, volume i
 	return c.writeAPI.WritePoint(context.Background(), p)
 }
 
-// WriteBatch writes multiple PricePoints to InfluxDB in sequence.
+// WriteBatch writes multiple PricePoints to InfluxDB using batched line protocol.
+// Points are collected into influxdb2 points and written in a single blocking call.
 func (c *Client) WriteBatch(points []PricePoint) error {
-	for _, pt := range points {
-		p := influxdb2.NewPointWithMeasurement("security_price").
-			AddTag("listing_id", fmt.Sprintf("%d", pt.ListingID)).
-			AddField("price", pt.Price).
-			AddField("high", pt.High).
-			AddField("low", pt.Low).
-			AddField("volume", pt.Volume).
-			SetTime(pt.Timestamp)
-		if err := c.writeAPI.WritePoint(context.Background(), p); err != nil {
+	if len(points) == 0 {
+		return nil
+	}
+
+	// Batch into chunks of 5000 to avoid oversized requests
+	const batchSize = 5000
+	for start := 0; start < len(points); start += batchSize {
+		end := start + batchSize
+		if end > len(points) {
+			end = len(points)
+		}
+
+		batch := make([]*write.Point, 0, end-start)
+		for _, pt := range points[start:end] {
+			p := influxdb2.NewPointWithMeasurement("security_price").
+				AddTag("listing_id", fmt.Sprintf("%d", pt.ListingID)).
+				AddField("price", pt.Price).
+				AddField("high", pt.High).
+				AddField("low", pt.Low).
+				AddField("volume", pt.Volume).
+				SetTime(pt.Timestamp)
+			batch = append(batch, p)
+		}
+		if err := c.writeAPI.WritePoint(context.Background(), batch...); err != nil {
 			return err
 		}
 	}

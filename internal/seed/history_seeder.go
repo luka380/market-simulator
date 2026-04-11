@@ -21,6 +21,10 @@ func SeedHistory(influxClient *influx.Client, listings []model.Listing, days int
 
 	rng := rand.New(rand.NewSource(42)) // deterministic
 
+	// Accumulate points across multiple listings and flush in large batches
+	const flushSize = 50000
+	var accumulated []influx.PricePoint
+
 	for i, listing := range listings {
 		if listing.Price.IsZero() {
 			continue
@@ -39,12 +43,25 @@ func SeedHistory(influxClient *influx.Client, listings []model.Listing, days int
 		}
 
 		points := generateRandomWalk(rng, listing.ID, seedPrice, days, sigma)
-		if err := influxClient.WriteBatch(points); err != nil {
-			return err
+		accumulated = append(accumulated, points...)
+
+		// Flush when accumulated enough
+		if len(accumulated) >= flushSize {
+			if err := influxClient.WriteBatch(accumulated); err != nil {
+				return err
+			}
+			accumulated = accumulated[:0]
 		}
 
-		if (i+1)%100 == 0 {
+		if (i+1)%500 == 0 {
 			log.Printf("history seeder: %d/%d listings done", i+1, len(listings))
+		}
+	}
+
+	// Flush remaining
+	if len(accumulated) > 0 {
+		if err := influxClient.WriteBatch(accumulated); err != nil {
+			return err
 		}
 	}
 

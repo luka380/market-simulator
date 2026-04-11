@@ -103,8 +103,8 @@ func SeedAgents(db *gorm.DB, count int) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("agent seeder: count agents: %w", err)
 	}
-	if existing > 0 {
-		return 0, nil
+	if existing >= int64(count) {
+		return 0, nil // already have enough agents
 	}
 
 	listings, err := listingRepo.ListAll()

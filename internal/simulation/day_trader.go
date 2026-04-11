@@ -103,10 +103,16 @@ func (a *DayTraderAgent) Decide(agent *model.SimAgent, holdings []model.SimAgent
 			if qty < 1 {
 				qty = 1
 			}
+			// 30% chance of market order for instant execution
+			orderType := "limit"
+			if rand.Intn(10) < 3 {
+				orderType = "market"
+			}
+
 			actions = append(actions, AgentAction{
 				ListingID: listingID,
 				Direction: "bid",
-				OrderType: "limit",
+				OrderType: orderType,
 				Price:     buyPrice,
 				Quantity:  qty,
 			})
@@ -122,10 +128,16 @@ func (a *DayTraderAgent) Decide(agent *model.SimAgent, holdings []model.SimAgent
 			if sellQty > int64(float64(20)*fastMultiplier) {
 				sellQty = int64(float64(20) * fastMultiplier)
 			}
+			// 30% chance of market order for instant execution
+			orderType := "limit"
+			if rand.Intn(10) < 3 {
+				orderType = "market"
+			}
+
 			actions = append(actions, AgentAction{
 				ListingID: listingID,
 				Direction: "ask",
-				OrderType: "limit",
+				OrderType: orderType,
 				Price:     sellPrice,
 				Quantity:  sellQty,
 			})

@@ -101,9 +101,9 @@ func (s *SimulationLoop) tick(ctx context.Context) {
 	}
 
 	// Read exchange hours setting
-	hoursOverride := false
-	if val, err := s.settingRepo.Get("exchange_hours_enabled"); err == nil && val == "false" {
-		hoursOverride = true // override is ON → all exchanges act as 24/7
+	hoursOverride := true // default: 24/7 mode (no hours enforcement)
+	if val, err := s.settingRepo.Get("exchange_hours_enabled"); err == nil && val == "true" {
+		hoursOverride = false // hours enforcement is ON
 	}
 
 	// Load all exchanges into a map
@@ -286,9 +286,7 @@ func (s *SimulationLoop) tick(ctx context.Context) {
 		_, _ = s.engine.CheckAndTriggerStops(listing.ID)
 	}
 
-	if totalTrades > 0 {
-		log.Printf("tick: processed %d agents, %d trades", selectedCount, totalTrades)
-	}
+	log.Printf("tick: %d agents, %d trades", selectedCount, totalTrades)
 
 	// Cleanup stale agent orders
 	s.cleanupStaleAgentOrders(5 * time.Minute)

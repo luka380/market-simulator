@@ -57,7 +57,7 @@ func Load() *Config {
 
 		SimulationTickSeconds: envOrDefaultInt("SIMULATION_TICK_SECONDS", 15),
 		ReservationTTLSeconds: envOrDefaultInt("RESERVATION_TTL_SECONDS", 30),
-		ExchangeHoursEnabled:  envOrDefault("EXCHANGE_HOURS_ENABLED", "true") == "true",
+		ExchangeHoursEnabled:  envOrDefault("EXCHANGE_HOURS_ENABLED", "false") == "true",
 		AgentOrderTTLSeconds:  envOrDefaultInt("AGENT_ORDER_TTL_SECONDS", 300),
 
 		SeedStockCount:   envOrDefaultInt("SEED_STOCK_COUNT", 200),

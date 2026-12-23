@@ -237,7 +237,7 @@ func TestReservationExpiry(t *testing.T) {
 		t.Fatalf("ExpireReservations failed: %v", err)
 	}
 
-	// Check reservation is marked expired (design spec 5.4)
+	// Check reservation is marked expired
 	res, _, err := marketSvc.GetReservation(bank.ID, result.ReservationID)
 	if err != nil {
 		t.Fatalf("GetReservation failed: %v", err)

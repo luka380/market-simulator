@@ -56,7 +56,7 @@ func parseExchangeID(c *gin.Context) (uint64, bool) {
 }
 
 // ---------------------------------------------------------------------------
-// Task 5: Market data endpoints
+// Market data endpoints
 // ---------------------------------------------------------------------------
 
 // ListStocks returns all stocks listed on the given exchange.
@@ -241,7 +241,7 @@ func (h *ProviderHandler) GetHistory(c *gin.Context) {
 }
 
 // ---------------------------------------------------------------------------
-// Task 6: Trading endpoints
+// Trading endpoints
 // ---------------------------------------------------------------------------
 
 // Reserve creates a reservation by matching against the order book.

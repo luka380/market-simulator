@@ -333,7 +333,7 @@ func TestRestingBankOrderRecordsFillsFromAnyCounterparty(t *testing.T) {
 	b.wantBankOrder(bidID, "filled", 6, 1)
 }
 
-// Spec 5.2: the unmatched remainder of an order stays on the book, and market
+// The unmatched remainder of an order stays on the book, and market
 // orders accept any price.
 func TestBankMarketOrderWaitsForLiquidity(t *testing.T) {
 	b := newBook(t)
@@ -475,7 +475,7 @@ func TestWaitingStopLimitDoesNotMoveTheMarketPrice(t *testing.T) {
 	testutil.WantDecimal(t, "market price", got, "100")
 }
 
-// Spec 5.1: "If one side is empty, use last trade price."
+// If one side of the book is empty, the last trade sets the price.
 func TestMarketPriceWithOneEmptySideIsTheLastTradePrice(t *testing.T) {
 	b := newBook(t)
 	b.submit(b.order(b.agent("1000", 0), "bid", "60", 1))

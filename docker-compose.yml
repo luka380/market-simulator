@@ -32,12 +32,27 @@ services:
       timeout: 5s
       retries: 12
 
+  redis: # Valkey, the open source continuation of Redis
+    image: valkey/valkey:9.2.2-alpine3.25
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?set it in .env or run make env}
+    # A cache only: nothing is written to disk
+    command: ["sh", "-c", "exec valkey-server --requirepass \"$$REDISCLI_AUTH\" --save '' --maxmemory 64mb --maxmemory-policy allkeys-lru"]
+    ports: ["127.0.0.1:6380:6379"]
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
   simulator:
     build: .
     depends_on:
       postgres:
         condition: service_healthy
       influxdb:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     ports: ["9090:8080"]
     environment:
@@ -50,6 +65,8 @@ services:
       INFLUX_TOKEN: ${INFLUX_TOKEN}
       INFLUX_ORG: ${INFLUX_ORG:-market-sim}
       INFLUX_BUCKET: ${INFLUX_BUCKET:-market-data}
+      REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
       ADMIN_API_KEY: ${ADMIN_API_KEY:?set it in .env or run make env}
       HTTP_PORT: 8080
       SELF_BASE_URL: ${SELF_BASE_URL:-http://localhost:9090}

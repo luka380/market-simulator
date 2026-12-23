@@ -25,6 +25,10 @@ type Config struct {
 	InfluxOrg    string
 	InfluxBucket string
 
+	// RedisAddr is empty if there is no cache.
+	RedisAddr     string
+	RedisPassword string
+
 	AdminAPIKey string
 
 	HTTPPort string
@@ -75,6 +79,9 @@ func Load() (*Config, error) {
 		InfluxOrg:    r.text("INFLUX_ORG", "market-sim"),
 		InfluxBucket: r.text("INFLUX_BUCKET", "market-data"),
 
+		RedisAddr:     r.text("REDIS_ADDR", ""),
+		RedisPassword: r.text("REDIS_PASSWORD", ""),
+
 		AdminAPIKey: r.secret("ADMIN_API_KEY"),
 
 		HTTPPort: r.text("HTTP_PORT", "8080"),
@@ -98,6 +105,10 @@ func Load() (*Config, error) {
 
 		AllowPrivateCallbacks: r.boolean("ALLOW_PRIVATE_CALLBACKS", false),
 		RateLimitPerMinute:    r.positive("RATE_LIMIT_PER_MINUTE", 600),
+	}
+	if cfg.RedisAddr != "" && cfg.RedisPassword == "" {
+		// Whoever can write to the cache can log in as any bank.
+		r.problems = append(r.problems, "REDIS_PASSWORD is required with REDIS_ADDR")
 	}
 	if len(r.problems) > 0 {
 		return nil, errors.New("invalid configuration (see .env.example): " + strings.Join(r.problems, "; "))

@@ -4,15 +4,21 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
-	"github.com/market-simulator/internal/repository"
+
+	"github.com/market-simulator/internal/model"
 )
+
+// BankFinder returns the bank that owns an API key.
+type BankFinder interface {
+	FindByAPIKey(key string) (*model.Bank, error)
+}
 
 // APIKeyAuth identifies the calling bank by its API key. Exchanges speaking the
 // inter-exchange protocol send the same key as X-Protocol-Key.
 //
 // Requests with a valid key count towards the limit of that bank, so banks
 // behind one address do not share a limit. All others count per address.
-func APIKeyAuth(bankRepo *repository.BankRepository, limiter *RateLimiter) gin.HandlerFunc {
+func APIKeyAuth(banks BankFinder, limiter *RateLimiter) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		reject := func(message string) {
 			if limiter.allow(c, ipClient(c)) {
@@ -28,7 +34,7 @@ func APIKeyAuth(bankRepo *repository.BankRepository, limiter *RateLimiter) gin.H
 			reject("missing X-API-Key or X-Protocol-Key header")
 			return
 		}
-		bank, err := bankRepo.FindByAPIKey(key)
+		bank, err := banks.FindByAPIKey(key)
 		if err != nil {
 			reject("invalid API key")
 			return

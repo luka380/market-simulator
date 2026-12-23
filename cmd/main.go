@@ -16,6 +16,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
+	"github.com/market-simulator/internal/cache"
 	"github.com/market-simulator/internal/clock"
 	"github.com/market-simulator/internal/config"
 	"github.com/market-simulator/internal/contracts"
@@ -97,10 +98,14 @@ func main() {
 	influxClient := influx.NewClient(cfg.InfluxURL, cfg.InfluxToken, cfg.InfluxOrg, cfg.InfluxBucket)
 	log.Println("InfluxDB client initialized")
 
+	// Redis is optional; without it everything is read from the database
+	redisCache := cache.New(cfg.RedisAddr, cfg.RedisPassword)
+	redisCache.Listen(engine)
+
 	// Services
 	exchangeSvc := service.NewExchangeService(exchangeRepo)
 	securitySvc := service.NewSecurityService(stockRepo, futuresRepo, forexRepo, optionRepo, listingRepo)
-	listingSvc := service.NewListingService(listingRepo, exchangeRepo)
+	listingSvc := service.NewListingService(listingRepo, exchangeRepo, redisCache)
 	resTTL := time.Duration(cfg.ReservationTTLSeconds) * time.Second
 	marketSvc := service.NewMarketService(engine, db, resRepo, bankOrderRepo, resTTL)
 	settingRepo := repository.NewSystemSettingRepository(db)
@@ -127,7 +132,7 @@ func main() {
 	settlementExecutor := protocol.NewSettlementExecutor(marketSvc, settlementRepo, extExchRepo, wsManager, callbackClient,
 		time.Duration(cfg.SettlementTimeoutSeconds)*time.Second)
 	settlementExecutor.Listen(engine)
-	protocolProvider := protocol.NewProviderHandler(listingRepo, stockRepo, exchangeRepo, obRepo, historySvc, marketSvc, settlementExecutor)
+	protocolProvider := protocol.NewProviderHandler(listingRepo, stockRepo, exchangeRepo, obRepo, historySvc, marketSvc, settlementExecutor, redisCache)
 	callbackHandler := protocol.NewCallbackHandler()
 	wsHandler := protocol.NewWSHandler(wsManager, bankRepo, protocolProvider)
 
@@ -142,7 +147,7 @@ func main() {
 
 	// Auth middleware
 	limiter := middleware.NewRateLimiter(cfg.RateLimitPerMinute)
-	authMW := middleware.APIKeyAuth(bankRepo, limiter)
+	authMW := middleware.APIKeyAuth(cache.Banks{Repo: bankRepo, Cache: redisCache}, limiter)
 
 	// Set up router
 	r := handler.SetupRouter(bankHandler, exchangeHandler, securityHandler, listingHandler, historyHandler, adminHandler, registryHandler, protocolProvider, callbackHandler, wsHandler, authMW, middleware.AdminAuth(cfg.AdminAPIKey), limiter)
@@ -272,5 +277,6 @@ func main() {
 	}
 
 	influxClient.Close()
+	redisCache.Close()
 	log.Println("server stopped")
 }

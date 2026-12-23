@@ -3,6 +3,7 @@ package service
 import (
 	"time"
 
+	"github.com/market-simulator/internal/cache"
 	"github.com/market-simulator/internal/model"
 	"github.com/market-simulator/internal/repository"
 	"github.com/shopspring/decimal"
@@ -31,10 +32,11 @@ type EnrichedListing struct {
 type ListingService struct {
 	listingRepo  *repository.ListingRepository
 	exchangeRepo *repository.ExchangeRepository
+	cache        *cache.Cache
 }
 
-func NewListingService(listingRepo *repository.ListingRepository, exchangeRepo *repository.ExchangeRepository) *ListingService {
-	return &ListingService{listingRepo: listingRepo, exchangeRepo: exchangeRepo}
+func NewListingService(listingRepo *repository.ListingRepository, exchangeRepo *repository.ExchangeRepository, cache *cache.Cache) *ListingService {
+	return &ListingService{listingRepo: listingRepo, exchangeRepo: exchangeRepo, cache: cache}
 }
 
 func (s *ListingService) ListListings(page, perPage int, filters repository.ListingFilters) ([]EnrichedListing, int64, error) {
@@ -47,6 +49,10 @@ func (s *ListingService) ListListings(page, perPage int, filters repository.List
 }
 
 func (s *ListingService) GetByID(id uint64) (*EnrichedListing, error) {
+	var cached EnrichedListing
+	if s.cache.Listing(id, &cached) {
+		return &cached, nil
+	}
 	listing, err := s.listingRepo.GetByID(id)
 	if err != nil {
 		return nil, err
@@ -55,6 +61,7 @@ func (s *ListingService) GetByID(id uint64) (*EnrichedListing, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.cache.SetListing(id, enriched[0])
 	return &enriched[0], nil
 }
 

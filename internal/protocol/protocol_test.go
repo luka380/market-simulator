@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"github.com/market-simulator/internal/cache"
 	"github.com/market-simulator/internal/handler"
 	"github.com/market-simulator/internal/middleware"
 	"github.com/market-simulator/internal/model"
@@ -55,6 +56,7 @@ type settings struct {
 	callbacks *http.Client
 	limit     int
 	timeout   time.Duration // for settlements, a minute if zero
+	cache     *cache.Cache
 }
 
 func newExchange(t *testing.T) *exchange {
@@ -76,16 +78,17 @@ func newExchangeWith(t *testing.T, s settings) *exchange {
 	extRepo := repository.NewExternalExchangeRepository(db)
 
 	engine := orderbook.NewEngine(db, ob, repository.NewTradeRepository(db), listingRepo, agentRepo)
+	s.cache.Listen(engine)
 	marketSvc := service.NewMarketService(engine, db, repository.NewReservationRepository(db), repository.NewBankOrderRepository(db), time.Minute)
 	historySvc := service.NewHistoryService(nil, time.Now)
-	listingSvc := service.NewListingService(listingRepo, exchangeRepo)
+	listingSvc := service.NewListingService(listingRepo, exchangeRepo, s.cache)
 	manager := protocol.NewWSManager()
 	feed := protocol.NewFeed(db, manager, protocol.NewWebhooks(s.callbacks, extRepo))
 	feed.Listen(engine)
 	marketSvc.OnReservationExpired(feed.ReservationExpired)
 	settlements := protocol.NewSettlementExecutor(marketSvc, repository.NewProtocolSettlementRepository(db), extRepo, manager, s.callbacks, s.timeout)
 	settlements.Listen(engine)
-	provider := protocol.NewProviderHandler(listingRepo, stockRepo, exchangeRepo, ob, historySvc, marketSvc, settlements)
+	provider := protocol.NewProviderHandler(listingRepo, stockRepo, exchangeRepo, ob, historySvc, marketSvc, settlements, s.cache)
 
 	router := handler.SetupRouter(handler.NewBankHandler(bankRepo),
 		handler.NewExchangeHandler(service.NewExchangeService(exchangeRepo), listingSvc),
@@ -93,7 +96,7 @@ func newExchangeWith(t *testing.T, s settings) *exchange {
 		handler.NewListingHandler(listingSvc), handler.NewHistoryHandler(historySvc),
 		handler.NewAdminHandler(service.NewAdminService(db, repository.NewSystemSettingRepository(db), agentRepo)),
 		handler.NewExchangeRegistryHandler(extRepo, exchangeRepo, "http://self"),
-		provider, protocol.NewCallbackHandler(), protocol.NewWSHandler(manager, bankRepo, provider), middleware.APIKeyAuth(bankRepo, limiter), middleware.AdminAuth(adminKey), limiter)
+		provider, protocol.NewCallbackHandler(), protocol.NewWSHandler(manager, bankRepo, provider), middleware.APIKeyAuth(cache.Banks{Repo: bankRepo, Cache: s.cache}, limiter), middleware.AdminAuth(adminKey), limiter)
 	srv := httptest.NewServer(router)
 	t.Cleanup(srv.Close)
 

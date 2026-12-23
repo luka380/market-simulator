@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/market-simulator/internal/cache"
 	"github.com/market-simulator/internal/middleware"
 	"github.com/market-simulator/internal/repository"
 	"github.com/market-simulator/internal/service"
@@ -21,6 +22,7 @@ type ProviderHandler struct {
 	historySvc   *service.HistoryService
 	marketSvc    *service.MarketService
 	settlements  *SettlementExecutor
+	cache        *cache.Cache
 }
 
 func NewProviderHandler(
@@ -31,6 +33,7 @@ func NewProviderHandler(
 	historySvc *service.HistoryService,
 	marketSvc *service.MarketService,
 	settlements *SettlementExecutor,
+	cache *cache.Cache,
 ) *ProviderHandler {
 	return &ProviderHandler{
 		listingRepo:  listingRepo,
@@ -40,6 +43,7 @@ func NewProviderHandler(
 		historySvc:   historySvc,
 		marketSvc:    marketSvc,
 		settlements:  settlements,
+		cache:        cache,
 	}
 }
 

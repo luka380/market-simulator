@@ -141,6 +141,10 @@ func (h *ProviderHandler) orderBook(exchangeID, listingID uint64, depth int) (*O
 		depth = defaultOrderBookDepth
 	}
 	depth = min(depth, maxOrderBookDepth)
+	var cached OrderBookResponse
+	if h.cache.Book(listingID, depth, &cached) {
+		return &cached, nil
+	}
 	bids, err := h.obRepo.Levels(listingID, "bid", depth)
 	if err != nil {
 		return nil, &apiError{http.StatusInternalServerError, "internal_error", "failed to fetch the order book"}
@@ -163,6 +167,7 @@ func (h *ProviderHandler) orderBook(exchangeID, listingID uint64, depth int) (*O
 		book.MarketPrice = bids[0].Price.Add(asks[0].Price).Div(decimal.NewFromInt(2))
 		book.Spread = asks[0].Price.Sub(bids[0].Price)
 	}
+	h.cache.SetBook(listingID, depth, book)
 	return book, nil
 }
 

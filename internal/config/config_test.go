@@ -40,6 +40,7 @@ func TestInvalidValuesAreRejected(t *testing.T) {
 		"MARKET_CLOCK_SPEED":         "86401",
 		"RETENTION_DAYS":             "-1",
 		"SEED_FUTURES_COUNT":         "205",
+		"REDIS_ADDR":                 "localhost:6379", // without a password
 	} {
 		t.Run(key, func(t *testing.T) {
 			setSecrets(t)

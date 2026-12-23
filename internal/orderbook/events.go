@@ -19,57 +19,59 @@ type BookChange struct {
 // caused it: an agent, a bank order, a triggered stop or a confirmed
 // reservation. Call it before trading starts.
 func (e *Engine) OnTrade(listener func(model.Trade)) {
-	e.onTrade = listener
+	e.onTrade = append(e.onTrade, listener)
 }
 
 // OnBookChange registers a listener for committed changes of the visible order
 // book. Call it before trading starts.
 func (e *Engine) OnBookChange(listener func(listingID uint64, changes []BookChange)) {
-	e.onBookChange = listener
+	e.onBookChange = append(e.onBookChange, listener)
 }
 
 // OnOrderStatus registers a listener for bank orders whose status changed other
 // than through a fill: they were cancelled or a fill was undone. Call it before
 // trading starts.
 func (e *Engine) OnOrderStatus(listener func(model.BankOrder)) {
-	e.onOrderStatus = listener
+	e.onOrderStatus = append(e.onOrderStatus, listener)
 }
 
 // OnPriceChange registers a listener for listings whose price changed without a
 // trade. Call it before trading starts.
 func (e *Engine) OnPriceChange(listener func([]model.Listing)) {
-	e.onPriceChange = listener
+	e.onPriceChange = append(e.onPriceChange, listener)
 }
 
 // SetPrices stores the new prices of listings whose order book has changed and
-// tells the listener. The figures of the trading day follow the price.
+// tells the listeners. The figures of the trading day follow the price.
 func (e *Engine) SetPrices(listings []model.Listing) error {
 	if err := e.listingRepo.UpdatePrices(listings); err != nil {
 		return err
 	}
-	if e.onPriceChange != nil && len(listings) > 0 {
-		e.onPriceChange(listings)
+	if len(listings) > 0 {
+		for _, listener := range e.onPriceChange {
+			listener(listings)
+		}
 	}
 	return nil
 }
 
-// PublishTrades updates the listing's price and notifies the trade listener.
+// PublishTrades updates the listing's price and notifies the trade listeners.
 // Call it after the trades are committed, while holding the listing's lock.
 func (e *Engine) PublishTrades(trades []model.Trade) {
 	for _, trade := range trades {
 		if err := e.UpdateListingPrice(trade.ListingID, trade.Price, trade.Quantity); err != nil {
 			log.Printf("WARN: update price of listing %d: %v", trade.ListingID, err)
 		}
-		if e.onTrade != nil {
-			e.onTrade(trade)
+		for _, listener := range e.onTrade {
+			listener(trade)
 		}
 	}
 }
 
-// PublishOrderStatus notifies the listener after the change is committed.
+// PublishOrderStatus notifies the listeners after the change is committed.
 func (e *Engine) PublishOrderStatus(order model.BankOrder) {
-	if e.onOrderStatus != nil {
-		e.onOrderStatus(order)
+	for _, listener := range e.onOrderStatus {
+		listener(order)
 	}
 }
 
@@ -104,9 +106,6 @@ func (b *BookChanges) add(entry *model.OrderBookEntry, sign int64) {
 
 // Publish reports the price levels whose quantity is different now.
 func (b *BookChanges) Publish(listingID uint64) {
-	if b.engine.onBookChange == nil {
-		return
-	}
 	changed := make([]BookChange, 0, len(b.list))
 	for _, c := range b.list {
 		if c.Delta != 0 {
@@ -114,6 +113,8 @@ func (b *BookChanges) Publish(listingID uint64) {
 		}
 	}
 	if len(changed) > 0 {
-		b.engine.onBookChange(listingID, changed)
+		for _, listener := range b.engine.onBookChange {
+			listener(listingID, changed)
+		}
 	}
 }

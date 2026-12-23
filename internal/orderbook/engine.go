@@ -28,10 +28,10 @@ type Engine struct {
 	locks       sync.Map // map[uint64]*sync.Mutex — per-listing locks
 
 	// Listeners, called after a change is committed. See events.go.
-	onTrade       func(model.Trade)
-	onBookChange  func(listingID uint64, changes []BookChange)
-	onOrderStatus func(model.BankOrder)
-	onPriceChange func([]model.Listing)
+	onTrade       []func(model.Trade)
+	onBookChange  []func(listingID uint64, changes []BookChange)
+	onOrderStatus []func(model.BankOrder)
+	onPriceChange []func([]model.Listing)
 
 	// For orders whose fills are settled with a bank. See settlement.go.
 	settlementTimeout time.Duration

@@ -357,6 +357,9 @@ func SeedListings(db *gorm.DB) (int, error) {
 	if len(listings) == 0 {
 		return 0, nil
 	}
+	for i := range listings {
+		listings[i].Open, listings[i].PreviousClose = listings[i].Price, listings[i].Price
+	}
 
 	// Listings that exist keep their price and volume: this runs on every start.
 	result := db.Clauses(clause.OnConflict{

@@ -373,8 +373,10 @@ Returns all exchange listings for a given stock.
       "security_type": "stock",
       "exchange_id": 1,
       "price": "175.50",
+      "open": "174.50",
       "high": "178.00",
       "low": "174.25",
+      "previous_close": "174.25",
       "change": "1.25",
       "volume": 52340000,
       "last_refresh": "2026-01-15T16:00:00Z",
@@ -385,6 +387,8 @@ Returns all exchange listings for a given stock.
   ]
 }
 ```
+
+`open`, `high`, `low` and `volume` belong to the current trading day, and `change` is the difference between `price` and `previous_close`, the last price of the day before. A trading day ends at midnight UTC of the [market clock](../README.md#market-time). `last_refresh` is the real time of the last trade.
 
 ---
 
@@ -577,6 +581,8 @@ GET /api/market/listings/:id
 |-----------|------|------|-------------|
 | `id`      | uint | path | Listing ID  |
 
+The listing of an expired contract has the field `expired_at`. It cannot be traded and is in no list any more, but this call still returns it.
+
 ### Get Daily Price History
 
 ```
@@ -589,6 +595,8 @@ GET /api/market/listings/:id/daily
 |-----------|------|-------|----------------------|---------|
 | `id`      | uint | path  | Listing ID           | —       |
 | `days`    | int  | query | Number of days (>=1) | 30      |
+
+Contains the trading days that have ended, newest first.
 
 **Response:**
 ```json
@@ -616,7 +624,7 @@ GET /api/market/listings/:id/history
 
 **Auth:** Required
 
-Returns OHLCV candle data from InfluxDB.
+Returns OHLCV candle data from InfluxDB. All times are market time, which differs from real time if `MARKET_CLOCK_SPEED` is above 1.
 
 | Parameter  | Type   | In    | Description                                      | Default     |
 |------------|--------|-------|--------------------------------------------------|-------------|

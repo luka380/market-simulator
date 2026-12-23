@@ -7,7 +7,14 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-type TrendFollowerAgent struct{}
+type TrendFollowerAgent struct {
+	rng *rand.Rand
+}
+
+// NewTrendFollowerAgent creates the archetype with its own random source.
+func NewTrendFollowerAgent(rng *rand.Rand) *TrendFollowerAgent {
+	return &TrendFollowerAgent{rng: rng}
+}
 
 func (a *TrendFollowerAgent) Decide(agent *model.SimAgent, holdings []model.SimAgentHolding, marketData map[uint64]ListingSnapshot, fastMultiplier float64) []AgentAction {
 	var actions []AgentAction
@@ -23,15 +30,10 @@ func (a *TrendFollowerAgent) Decide(agent *model.SimAgent, holdings []model.SimA
 		riskScale = 0.5
 	}
 
-	// Scale activity rate with fast multiplier
-	actRate := int(10.0 / (0.3 * fastMultiplier))
-	if actRate < 2 {
-		actRate = 2
-	}
-
-	for listingID, snap := range marketData {
+	for _, listingID := range sortedIDs(marketData) {
+		snap := marketData[listingID]
 		// Act on ~30% of listings, scaled by fast multiplier
-		if rand.Intn(actRate) != 0 {
+		if a.rng.Float64() >= 0.3*fastMultiplier {
 			continue
 		}
 
@@ -76,7 +78,7 @@ func (a *TrendFollowerAgent) Decide(agent *model.SimAgent, holdings []model.SimA
 		if shortMA.GreaterThan(buyThreshold) {
 			// Buy signal
 			buyPrice := snap.LastPrice.Mul(decimal.NewFromFloat(1.0005))
-			baseQty := int64(10 + rand.Intn(91)) // 10 to 100
+			baseQty := int64(10 + a.rng.Intn(91)) // 10 to 100
 			qty := int64(float64(baseQty) * riskScale * fastMultiplier * wealthScale)
 			if qty < 1 {
 				qty = 1

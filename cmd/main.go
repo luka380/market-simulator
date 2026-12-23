@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log"
+	"math/rand"
 	"net/http"
 	"os"
 	"os/signal"
@@ -237,11 +238,12 @@ func main() {
 
 		// Start simulation loop after seeding finishes
 		priceWriter := simulation.NewPriceWriter(influxClient)
+		rng := rand.New(rand.NewSource(time.Now().UnixNano())) // used by the loop's goroutine only
 		agentImpls := map[string]simulation.Agent{
-			"market_maker":   &simulation.MarketMakerAgent{},
-			"day_trader":     &simulation.DayTraderAgent{},
-			"institutional":  simulation.NewInstitutionalAgent(),
-			"trend_follower": &simulation.TrendFollowerAgent{},
+			"market_maker":   simulation.NewMarketMakerAgent(rng),
+			"day_trader":     simulation.NewDayTraderAgent(rng),
+			"institutional":  simulation.NewInstitutionalAgent(rng),
+			"trend_follower": simulation.NewTrendFollowerAgent(rng),
 		}
 		tickInterval := time.Duration(cfg.SimulationTickSeconds) * time.Second
 		simLoop := simulation.NewSimulationLoop(engine, db, agentRepo, listingRepo, exchangeRepo, obRepo, bankOrderRepo, dailyPriceRepo, settingRepo, priceWriter, agentImpls, tickInterval, wsManager, stockRepo)

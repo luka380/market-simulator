@@ -1,9 +1,19 @@
 package simulation
 
 import (
-	"github.com/market-simulator/internal/model"
+	"maps"
+	"slices"
+
 	"github.com/shopspring/decimal"
+
+	"github.com/market-simulator/internal/model"
 )
+
+// sortedIDs returns the keys of a map in ascending order. Agents iterate over it
+// instead of the map so that a seeded random source gives repeatable decisions.
+func sortedIDs[V any](m map[uint64]V) []uint64 {
+	return slices.Sorted(maps.Keys(m))
+}
 
 // WealthBias returns a value between -1.0 and 1.0 indicating how wealthy the
 // agent is relative to their archetype's expected cash range.

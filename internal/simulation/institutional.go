@@ -8,12 +8,13 @@ import (
 )
 
 type InstitutionalAgent struct {
-	lastActTick map[uint64]int
-	tickCount   int
+	rng       *rand.Rand
+	tickCount int
 }
 
-func NewInstitutionalAgent() *InstitutionalAgent {
-	return &InstitutionalAgent{lastActTick: make(map[uint64]int)}
+// NewInstitutionalAgent creates the archetype with its own random source.
+func NewInstitutionalAgent(rng *rand.Rand) *InstitutionalAgent {
+	return &InstitutionalAgent{rng: rng}
 }
 
 func (a *InstitutionalAgent) Decide(agent *model.SimAgent, holdings []model.SimAgentHolding, marketData map[uint64]ListingSnapshot, fastMultiplier float64) []AgentAction {
@@ -21,7 +22,7 @@ func (a *InstitutionalAgent) Decide(agent *model.SimAgent, holdings []model.SimA
 	var actions []AgentAction
 
 	// Only act every 5-15 ticks, scaled by fast multiplier
-	interval := 5 + rand.Intn(11) // 5 to 15
+	interval := 5 + a.rng.Intn(11) // 5 to 15
 	adjustedInterval := int(float64(interval) / fastMultiplier)
 	if adjustedInterval < 1 {
 		adjustedInterval = 1
@@ -30,27 +31,29 @@ func (a *InstitutionalAgent) Decide(agent *model.SimAgent, holdings []model.SimA
 		return actions
 	}
 
+	available := make(map[uint64]int64, len(holdings))
+	for _, h := range holdings {
+		available[h.ListingID] = h.AvailableQuantity()
+	}
+
 	riskScale := agent.RiskTolerance.InexactFloat64()
 	if riskScale <= 0 {
 		riskScale = 0.5
 	}
 
 	// Collect listing IDs for random selection
-	listingIDs := make([]uint64, 0, len(marketData))
-	for lid := range marketData {
-		listingIDs = append(listingIDs, lid)
-	}
+	listingIDs := sortedIDs(marketData)
 	if len(listingIDs) == 0 {
 		return actions
 	}
 
 	// Pick 1-3 random listings
-	numListings := 1 + rand.Intn(3)
+	numListings := 1 + a.rng.Intn(3)
 	if numListings > len(listingIDs) {
 		numListings = len(listingIDs)
 	}
 	// Shuffle and take first numListings
-	rand.Shuffle(len(listingIDs), func(i, j int) {
+	a.rng.Shuffle(len(listingIDs), func(i, j int) {
 		listingIDs[i], listingIDs[j] = listingIDs[j], listingIDs[i]
 	})
 	selected := listingIDs[:numListings]
@@ -77,7 +80,7 @@ func (a *InstitutionalAgent) Decide(agent *model.SimAgent, holdings []model.SimA
 				direction = "bid"
 			} else {
 				// Flat → random
-				if rand.Intn(2) == 0 {
+				if a.rng.Intn(2) == 0 {
 					direction = "bid"
 				} else {
 					direction = "ask"
@@ -85,7 +88,7 @@ func (a *InstitutionalAgent) Decide(agent *model.SimAgent, holdings []model.SimA
 			}
 		} else {
 			// Not enough data → random
-			if rand.Intn(2) == 0 {
+			if a.rng.Intn(2) == 0 {
 				direction = "bid"
 			} else {
 				direction = "ask"
@@ -94,21 +97,26 @@ func (a *InstitutionalAgent) Decide(agent *model.SimAgent, holdings []model.SimA
 
 		// Apply wealth bias: wealthy agents shift toward selling, poor toward buying
 		bias := WealthBias(agent)
-		if bias > 0.2 && direction == "bid" && rand.Float64() < float64(bias)*0.6 {
+		if bias > 0.2 && direction == "bid" && a.rng.Float64() < float64(bias)*0.6 {
 			direction = "ask"
-		} else if bias < -0.2 && direction == "ask" && rand.Float64() < float64(-bias)*0.6 {
+		} else if bias < -0.2 && direction == "ask" && a.rng.Float64() < float64(-bias)*0.6 {
 			direction = "bid"
 		}
 
 		// Large orders: 50-500 units, scaled by risk_tolerance and fast multiplier
-		baseQty := int64(50 + rand.Intn(451)) // 50 to 500
+		baseQty := int64(50 + a.rng.Intn(451)) // 50 to 500
 		qty := int64(float64(baseQty) * riskScale * fastMultiplier)
 		if qty < 1 {
 			qty = 1
 		}
+		if direction == "ask" {
+			if qty = min(qty, available[listingID]); qty <= 0 {
+				continue // nothing to sell
+			}
+		}
 
 		// Price 0.3-1.0% off market, scaled by fast multiplier
-		spreadPct := (0.003 + rand.Float64()*0.007) * fastMultiplier
+		spreadPct := (0.003 + a.rng.Float64()*0.007) * fastMultiplier
 		var orderPrice decimal.Decimal
 		spreadMul := decimal.NewFromFloat(spreadPct)
 		if direction == "bid" {

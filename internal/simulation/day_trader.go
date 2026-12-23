@@ -8,7 +8,14 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-type DayTraderAgent struct{}
+type DayTraderAgent struct {
+	rng *rand.Rand
+}
+
+// NewDayTraderAgent creates the archetype with its own random source.
+func NewDayTraderAgent(rng *rand.Rand) *DayTraderAgent {
+	return &DayTraderAgent{rng: rng}
+}
 
 func (a *DayTraderAgent) Decide(agent *model.SimAgent, holdings []model.SimAgentHolding, marketData map[uint64]ListingSnapshot, fastMultiplier float64) []AgentAction {
 	var actions []AgentAction
@@ -25,7 +32,8 @@ func (a *DayTraderAgent) Decide(agent *model.SimAgent, holdings []model.SimAgent
 	// If holding too many unique positions (>15), sell some randomly
 	if uniquePositions > 15 {
 		count := 0
-		for lid, qty := range holdingsMap {
+		for _, lid := range sortedIDs(holdingsMap) {
+			qty := holdingsMap[lid]
 			if count >= 3 {
 				break
 			}
@@ -61,9 +69,10 @@ func (a *DayTraderAgent) Decide(agent *model.SimAgent, holdings []model.SimAgent
 		activityThreshold = 1
 	}
 
-	for listingID, snap := range marketData {
+	for _, listingID := range sortedIDs(marketData) {
+		snap := marketData[listingID]
 		// Act on ~25% of listings, scaled by fast multiplier
-		if rand.Intn(activityThreshold) != 0 {
+		if a.rng.Intn(activityThreshold) != 0 {
 			continue
 		}
 
@@ -73,7 +82,7 @@ func (a *DayTraderAgent) Decide(agent *model.SimAgent, holdings []model.SimAgent
 		}
 
 		// Calculate average of last 5-10 prices
-		lookback := 5 + rand.Intn(6) // 5 to 10
+		lookback := 5 + a.rng.Intn(6) // 5 to 10
 		if lookback > len(ticks) {
 			lookback = len(ticks)
 		}
@@ -94,7 +103,7 @@ func (a *DayTraderAgent) Decide(agent *model.SimAgent, holdings []model.SimAgent
 		if lastPrice.GreaterThan(avg) {
 			// Trending up: normally buy
 			// But wealthy agents sometimes sell instead to distribute wealth
-			if bias > 0.3 && rand.Float64() < float64(bias)*0.5 {
+			if bias > 0.3 && a.rng.Float64() < float64(bias)*0.5 {
 				// Wealthy: sell some holdings instead
 				held := holdingsMap[listingID]
 				if held > 0 {
@@ -111,14 +120,14 @@ func (a *DayTraderAgent) Decide(agent *model.SimAgent, holdings []model.SimAgent
 			buyOffset := 1.0 + 0.001*fastMultiplier
 			buyPrice := lastPrice.Mul(decimal.NewFromFloat(buyOffset))
 			// qty 1-20, scaled by risk_tolerance and fast multiplier
-			baseQty := int64(1 + rand.Intn(20))
+			baseQty := int64(1 + a.rng.Intn(20))
 			qty := int64(float64(baseQty) * riskScale * fastMultiplier)
 			if qty < 1 {
 				qty = 1
 			}
 			// 30% chance of market order for instant execution
 			orderType := "limit"
-			if rand.Intn(10) < 3 {
+			if a.rng.Intn(10) < 3 {
 				orderType = "market"
 			}
 
@@ -132,7 +141,7 @@ func (a *DayTraderAgent) Decide(agent *model.SimAgent, holdings []model.SimAgent
 		} else if lastPrice.LessThan(avg) {
 			// Trending down: sell if holding
 			// Poor agents sometimes skip selling to preserve cash
-			if bias < -0.3 && rand.Float64() < float64(-bias)*0.4 {
+			if bias < -0.3 && a.rng.Float64() < float64(-bias)*0.4 {
 				continue
 			}
 			held := holdingsMap[listingID]
@@ -147,7 +156,7 @@ func (a *DayTraderAgent) Decide(agent *model.SimAgent, holdings []model.SimAgent
 			}
 			// 30% chance of market order for instant execution
 			orderType := "limit"
-			if rand.Intn(10) < 3 {
+			if a.rng.Intn(10) < 3 {
 				orderType = "market"
 			}
 

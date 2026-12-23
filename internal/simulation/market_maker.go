@@ -10,7 +10,14 @@ import (
 
 // MarketMakerAgent posts two-sided limit orders (bid + ask) around the last
 // traded price for every listing the agent holds a position in.
-type MarketMakerAgent struct{}
+type MarketMakerAgent struct {
+	rng *rand.Rand
+}
+
+// NewMarketMakerAgent creates the archetype with its own random source.
+func NewMarketMakerAgent(rng *rand.Rand) *MarketMakerAgent {
+	return &MarketMakerAgent{rng: rng}
+}
 
 // Decide implements the Agent interface for the market-maker archetype.
 func (a *MarketMakerAgent) Decide(
@@ -97,11 +104,11 @@ func (a *MarketMakerAgent) Decide(
 		bias := WealthBias(agent)
 
 		// 15% chance: place a market order to cross the spread and create a trade
-		if rand.Intn(100) < 15 {
-			crossQty := int64(1 + rand.Intn(5))
+		if a.rng.Intn(100) < 15 {
+			crossQty := int64(1 + a.rng.Intn(5))
 			// Wealthy agents more likely to sell (spend down), poor agents more likely to buy
 			sellChance := 50 + int(bias*40) // 50% base, +/-40% based on wealth
-			if rand.Intn(100) < sellChance && availableQty > 0 {
+			if a.rng.Intn(100) < sellChance && availableQty > 0 {
 				// Market sell
 				if crossQty > availableQty {
 					crossQty = availableQty
@@ -134,6 +141,9 @@ func (a *MarketMakerAgent) Decide(
 			// Poor: decrease ask quantity, increase bid quantity
 			askQtyAdj = int64(float64(askQty) * (1.0 + bias*0.5))
 			bidQtyAdj = int64(float64(qty) * (1.0 - bias))
+		}
+		if bidPrice.IsPositive() {
+			bidQtyAdj = min(bidQtyAdj, agent.AvailableCash().Div(bidPrice).IntPart())
 		}
 		if bidQtyAdj < 1 {
 			bidQtyAdj = 1

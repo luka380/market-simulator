@@ -64,6 +64,7 @@ func (c *WSConnection) WritePump() {
 			return
 		}
 	}
+	_ = c.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(writeTimeout))
 }
 
 // IsSubscribed checks if this connection wants a given event for a given ticker.
@@ -114,8 +115,14 @@ func (c *WSConnection) Unsubscribe(channels []string, tickers []string) {
 	}
 }
 
-// Close stops the write pump, which closes the socket. It is safe to call twice
-// and while other goroutines are sending.
+func (c *WSConnection) isClosed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
+}
+
+// Close stops the write pump, once it has sent what is queued, and that
+// closes the socket. It is safe to call twice and while other goroutines are sending.
 func (c *WSConnection) Close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()

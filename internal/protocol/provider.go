@@ -122,6 +122,30 @@ func (h *ProviderHandler) listingsOn(exchangeID uint64, securityType string) ([]
 	return result, nil
 }
 
+// tickersOf checks the tickers of a subscription and returns them the way events
+// spell them. "*" stands for all.
+func (h *ProviderHandler) tickersOf(exchangeID uint64, tickers []string) ([]string, *apiError) {
+	listings, err := h.listingsOn(exchangeID, "")
+	if err != nil {
+		return nil, &apiError{http.StatusInternalServerError, "internal_error", "failed to fetch listings"}
+	}
+	known := map[string]bool{"*": true}
+	for _, l := range listings {
+		known[l.Ticker] = true
+	}
+	result := make([]string, 0, len(tickers))
+	for _, ticker := range tickers {
+		if !known[ticker] {
+			ticker = repository.PairTicker(ticker)
+		}
+		if !known[ticker] {
+			return nil, notFound("nothing with the ticker " + ticker + " is traded on this exchange")
+		}
+		result = append(result, ticker)
+	}
+	return result, nil
+}
+
 // listingOn returns a listing if it belongs to the exchange.
 func (h *ProviderHandler) listingOn(exchangeID, listingID uint64) (*model.Listing, *apiError) {
 	listing, err := h.listingRepo.GetByID(listingID)

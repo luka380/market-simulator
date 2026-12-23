@@ -5,7 +5,9 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -19,7 +21,9 @@ import (
 var upgrader = websocket.Upgrader{
 	ReadBufferSize:  1024,
 	WriteBufferSize: 1024,
-	CheckOrigin:     func(r *http.Request) bool { return true }, // allow all origins (faculty project)
+	// A page of any origin may connect. It gains nothing by that: the key comes
+	// with the first message, never from a cookie that the browser would add.
+	CheckOrigin: func(r *http.Request) bool { return true },
 }
 
 // authTimeout is how long a new connection may stay unauthenticated.
@@ -76,7 +80,7 @@ func (h *WSHandler) HandleUpgrade(c *gin.Context) {
 	exchangeIDStr := c.Param("exchange_id")
 	exchangeID, err := strconv.ParseUint(exchangeIDStr, 10, 64)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid exchange_id"})
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "invalid exchange_id")
 		return
 	}
 
@@ -113,6 +117,9 @@ func (h *WSHandler) readPump(wsConn *WSConnection) {
 			return
 		}
 
+		if wsConn.isClosed() {
+			return // refused, whatever else it sends
+		}
 		var req WSRequest
 		if err := json.Unmarshal(message, &req); err != nil {
 			h.sendError(wsConn, 0, "parse_error", "invalid JSON message")
@@ -189,7 +196,7 @@ func (h *WSHandler) handleAuthenticate(wsConn *WSConnection, req *WSRequest) {
 	bank, err := h.bankRepo.FindByAPIKey(params.ProtocolKey)
 	if err != nil {
 		h.sendError(wsConn, req.ID, "unauthorized", "invalid protocol key")
-		wsConn.conn.Close()
+		wsConn.Close() // after the answer has been sent
 		return
 	}
 
@@ -206,38 +213,58 @@ func (h *WSHandler) handleAuthenticate(wsConn *WSConnection, req *WSRequest) {
 
 // --- Subscriptions ---
 
-func (h *WSHandler) handleSubscribe(wsConn *WSConnection, req *WSRequest) {
-	var params struct {
-		Channels []string `json:"channels"`
-		Tickers  []string `json:"tickers"`
-	}
+// channels are the events that a client can subscribe to. It gets the others,
+// which concern only itself, without asking.
+var channels = []string{"price_update", "trade", "orderbook_update"}
+
+type subscription struct {
+	Channels []string `json:"channels"`
+	Tickers  []string `json:"tickers"`
+}
+
+// subscriptionIn reads the parameters of subscribe and unsubscribe. It answers
+// with an error and returns false if they make no sense.
+func (h *WSHandler) subscriptionIn(wsConn *WSConnection, req *WSRequest) (params subscription, ok bool) {
+	problem := ""
 	if err := json.Unmarshal(req.Params, &params); err != nil {
-		h.sendError(wsConn, req.ID, "validation_error", "invalid subscribe params")
+		problem = "invalid params"
+	} else if len(params.Channels) == 0 || len(params.Tickers) == 0 {
+		problem = "channels and tickers are required"
+	} else if slices.ContainsFunc(params.Channels, func(name string) bool { return !slices.Contains(channels, name) }) {
+		problem = "channels must be " + strings.Join(channels, ", ")
+	}
+	if problem != "" {
+		h.sendError(wsConn, req.ID, "validation_error", problem)
+	}
+	return params, problem == ""
+}
+
+func (h *WSHandler) handleSubscribe(wsConn *WSConnection, req *WSRequest) {
+	params, ok := h.subscriptionIn(wsConn, req)
+	if !ok {
 		return
 	}
-
-	wsConn.Subscribe(params.Channels, params.Tickers)
-	h.sendResult(wsConn, req.ID, map[string]interface{}{
-		"subscribed": params.Channels,
-		"tickers":    params.Tickers,
-	})
+	tickers, problem := h.provider.tickersOf(wsConn.exchangeID, params.Tickers)
+	if problem != nil {
+		h.send(wsConn, req.ID, nil, problem)
+		return
+	}
+	wsConn.Subscribe(params.Channels, tickers)
+	h.sendResult(wsConn, req.ID, gin.H{"subscribed": params.Channels, "tickers": tickers})
 }
 
 func (h *WSHandler) handleUnsubscribe(wsConn *WSConnection, req *WSRequest) {
-	var params struct {
-		Channels []string `json:"channels"`
-		Tickers  []string `json:"tickers"`
-	}
-	if err := json.Unmarshal(req.Params, &params); err != nil {
-		h.sendError(wsConn, req.ID, "validation_error", "invalid unsubscribe params")
+	params, ok := h.subscriptionIn(wsConn, req)
+	if !ok {
 		return
 	}
-
-	wsConn.Unsubscribe(params.Channels, params.Tickers)
-	h.sendResult(wsConn, req.ID, map[string]interface{}{
-		"unsubscribed": params.Channels,
-		"tickers":      params.Tickers,
-	})
+	// The contract behind a ticker may have expired, so unknown ones are fine.
+	tickers, problem := h.provider.tickersOf(wsConn.exchangeID, params.Tickers)
+	if problem != nil {
+		tickers = params.Tickers
+	}
+	wsConn.Unsubscribe(params.Channels, tickers)
+	h.sendResult(wsConn, req.ID, gin.H{"unsubscribed": params.Channels, "tickers": tickers})
 }
 
 // --- Market Data Methods ---

@@ -3,6 +3,7 @@ package protocol_test
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -11,9 +12,8 @@ import (
 	"github.com/market-simulator/internal/testutil"
 )
 
-// status sends a request with one authentication header and returns the
-// response status code.
-func (x *exchange) status(method, path, header, key, body string) int {
+// send makes a request with one authentication header.
+func (x *exchange) send(method, path, header, key, body string) (int, string) {
 	x.t.Helper()
 	req, err := http.NewRequest(method, x.root+path, strings.NewReader(body))
 	if err != nil {
@@ -24,8 +24,19 @@ func (x *exchange) status(method, path, header, key, body string) int {
 	if err != nil {
 		x.t.Fatal(err)
 	}
-	res.Body.Close()
-	return res.StatusCode
+	defer res.Body.Close()
+	text, err := io.ReadAll(res.Body)
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	return res.StatusCode, string(text)
+}
+
+// status is send for tests that need only the response status code.
+func (x *exchange) status(method, path, header, key, body string) int {
+	x.t.Helper()
+	code, _ := x.send(method, path, header, key, body)
+	return code
 }
 
 func TestAdminAPINeedsTheAdminKey(t *testing.T) {
@@ -111,5 +122,25 @@ func TestInvalidOrdersAreRejected(t *testing.T) {
 	x.db.Model(&model.BankOrder{}).Count(&orders)
 	if orders != 0 {
 		t.Errorf("%d invalid orders were stored", orders)
+	}
+}
+
+func TestAPIKeyIsShownOnlyAtRegistration(t *testing.T) {
+	x := newExchange(t)
+	code, body := x.send("POST", "/api/banks/register", "X-Admin-Key", adminKey, `{"name":"New"}`)
+	var reply struct {
+		Data struct {
+			APIKey string `json:"api_key"`
+		}
+	}
+	if err := json.Unmarshal([]byte(body), &reply); err != nil || code != http.StatusOK || len(reply.Data.APIKey) != 67 {
+		t.Fatalf("registration: %d %s", code, body)
+	}
+	code, body = x.send("GET", "/api/banks/me", "X-API-Key", reply.Data.APIKey, "")
+	if code != http.StatusOK || !strings.Contains(body, `"New"`) {
+		t.Errorf("the new key does not work: %d %s", code, body)
+	}
+	if strings.Contains(body, "api_key") || strings.Contains(body, reply.Data.APIKey) {
+		t.Errorf("the key or its hash is shown again: %s", body)
 	}
 }

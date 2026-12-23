@@ -88,6 +88,8 @@ POST /api/banks/register
 }
 ```
 
+The key is shown only in this response. The simulator stores its SHA-256 hash, so a lost key cannot be recovered; register again to get a new one.
+
 ### Get Current Bank
 
 ```
@@ -102,7 +104,6 @@ GET /api/banks/me
   "data": {
     "id": 1,
     "name": "My Bank",
-    "api_key": "ms_abcdef1234...",
     "created_at": "2026-01-15T10:00:00Z"
   }
 }

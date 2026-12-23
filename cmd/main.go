@@ -45,6 +45,10 @@ func main() {
 	}
 	log.Println("connected to database")
 
+	if err := repository.HashStoredAPIKeys(db); err != nil {
+		log.Fatalf("converting stored API keys failed: %v", err)
+	}
+
 	// AutoMigrate all models
 	if err := db.AutoMigrate(
 		&model.StockExchange{},

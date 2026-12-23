@@ -25,7 +25,8 @@ func generateAPIKey() string {
 	return "ms_" + hex.EncodeToString(b)
 }
 
-// Register creates a new bank registration with a generated API key.
+// Register creates a bank with a generated API key. The response is the only
+// place where the key ever appears.
 func (h *BankHandler) Register(c *gin.Context) {
 	var req struct {
 		Name string `json:"name"`

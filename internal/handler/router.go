@@ -26,9 +26,6 @@ func SetupRouter(
 	r := gin.Default()
 	r.Use(middleware.BodyLimit(maxBodyBytes))
 
-	// Public
-	r.POST("/api/banks/register", bankHandler.Register)
-
 	// Authenticated
 	api := r.Group("/api", authMiddleware)
 	{
@@ -68,6 +65,7 @@ func SetupRouter(
 	}
 
 	// Admin - needs the operator's key, a bank key is not enough
+	r.POST("/api/banks/register", adminMiddleware, bankHandler.Register)
 	admin := r.Group("/api/admin", adminMiddleware)
 	{
 		admin.POST("/exchanges/toggle-hours", adminHandler.ToggleHours)

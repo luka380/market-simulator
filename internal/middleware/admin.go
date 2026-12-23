@@ -6,8 +6,8 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// AdminAuth lets through only requests that carry the operator's key. Bank keys
-// are not enough, because anyone can register a bank.
+// AdminAuth lets through only requests that carry the operator's key. A bank key
+// is not enough: banks are clients of the market and do not run it.
 func AdminAuth(adminKey string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		key := c.GetHeader("X-Admin-Key")

@@ -14,9 +14,9 @@ Most endpoints require an API key passed via header:
 X-API-Key: <api_key>
 ```
 
-API keys are obtained through the bank registration endpoint and follow the format `ms_` followed by 64 hex characters.
+The operator creates API keys with the bank registration endpoint. They follow the format `ms_` followed by 64 hex characters.
 
-Admin endpoints (`/api/admin/...`) need the operator's key instead, the value of `ADMIN_API_KEY`. A bank key is not accepted there:
+Admin endpoints (`/api/admin/...`) and bank registration need the operator's key instead, the value of `ADMIN_API_KEY`. A bank key is not accepted there:
 
 ```
 X-Admin-Key: <admin_api_key>
@@ -67,7 +67,7 @@ X-Admin-Key: <admin_api_key>
 POST /api/banks/register
 ```
 
-**Auth:** None (public)
+**Auth:** `X-Admin-Key`
 
 **Request Body:**
 ```json
@@ -88,7 +88,7 @@ POST /api/banks/register
 }
 ```
 
-The key is shown only in this response. The simulator stores its SHA-256 hash, so a lost key cannot be recovered; register again to get a new one.
+The key is shown only in this response. The simulator stores its SHA-256 hash, so a lost key cannot be recovered; the bank has to be registered again.
 
 ### Get Current Bank
 

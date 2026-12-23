@@ -144,3 +144,23 @@ func TestAPIKeyIsShownOnlyAtRegistration(t *testing.T) {
 		t.Errorf("the key or its hash is shown again: %s", body)
 	}
 }
+
+func TestOnlyTheOperatorCanRegisterABank(t *testing.T) {
+	x := newExchange(t)
+	const path, body = "/api/banks/register", `{"name":"New"}`
+	for _, try := range []struct{ header, key string }{
+		{"X-Admin-Key", ""}, {"X-Admin-Key", "wrong"}, {"X-Admin-Key", x.bank.APIKey}, {"X-API-Key", x.bank.APIKey}, {"X-API-Key", adminKey},
+	} {
+		if got := x.status("POST", path, try.header, try.key, body); got != http.StatusUnauthorized {
+			t.Errorf("%s %q: got %d, want 401", try.header, try.key, got)
+		}
+	}
+	var banks int64
+	x.db.Model(&model.Bank{}).Count(&banks)
+	if banks != 1 {
+		t.Errorf("%d banks exist, want only the first one", banks)
+	}
+	if got := x.status("POST", path, "X-Admin-Key", adminKey, body); got != http.StatusOK {
+		t.Errorf("admin key: got %d, want 200", got)
+	}
+}

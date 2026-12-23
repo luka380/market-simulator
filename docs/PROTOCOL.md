@@ -29,7 +29,7 @@ All protocol requests must include the client's API key in the `X-Protocol-Key` 
 X-Protocol-Key: ms_<64_hex_characters>
 ```
 
-**Obtaining a key:** register once with `POST /api/banks/register`; the response contains the key.
+**Obtaining a key:** the operator registers each client once with `POST /api/banks/register` (needs `X-Admin-Key`) and passes on the key from the response. It is not shown again.
 
 There is a second kind of key, `dep_` followed by 64 hex characters. A bank that runs an exchange of its own registers it with `POST /api/exchanges/register-external` and receives such a key. The simulator sends it as `X-Protocol-Key` when it calls that bank, so the bank can recognise the simulator. It does not give access to this API.
 

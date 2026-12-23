@@ -31,11 +31,12 @@ func TestMissingSecretsAreAllNamed(t *testing.T) {
 
 func TestInvalidValuesAreRejected(t *testing.T) {
 	for key, value := range map[string]string{
-		"SIMULATION_TICK_SECONDS": "0",
-		"RESERVATION_TTL_SECONDS": "soon",
-		"EXCHANGE_HOURS_ENABLED":  "maybe",
-		"ALLOW_PRIVATE_CALLBACKS": "10.0.0.0/8",
-		"RATE_LIMIT_PER_MINUTE":   "0",
+		"SIMULATION_TICK_SECONDS":    "0",
+		"RESERVATION_TTL_SECONDS":    "soon",
+		"EXCHANGE_HOURS_ENABLED":     "maybe",
+		"ALLOW_PRIVATE_CALLBACKS":    "10.0.0.0/8",
+		"RATE_LIMIT_PER_MINUTE":      "0",
+		"SETTLEMENT_TIMEOUT_SECONDS": "14",
 	} {
 		t.Run(key, func(t *testing.T) {
 			setSecrets(t)
@@ -55,7 +56,7 @@ func TestDefaultsAndDSNEscaping(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.SimulationTickSeconds != 15 || cfg.ExchangeHoursEnabled || cfg.AllowPrivateCallbacks || cfg.RateLimitPerMinute != 600 {
+	if cfg.SimulationTickSeconds != 15 || cfg.ExchangeHoursEnabled || cfg.AllowPrivateCallbacks || cfg.RateLimitPerMinute != 600 || cfg.SettlementTimeoutSeconds != 60 {
 		t.Errorf("unexpected defaults: %+v", cfg)
 	}
 	dsn, err := url.Parse(cfg.DSN())

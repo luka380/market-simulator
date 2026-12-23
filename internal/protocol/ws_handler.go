@@ -442,7 +442,7 @@ func (h *WSHandler) handleConfirmReservation(wsConn *WSConnection, req *WSReques
 		return
 	}
 
-	if err := h.provider.confirmAndSettle(wsConn.bankID, params.ReservationID, params.CallbackURL); err != nil {
+	if err := h.provider.settlements.Start(wsConn.bankID, params.ReservationID, params.CallbackURL); err != nil {
 		h.sendError(wsConn, req.ID, "confirm_failed", err.Error())
 		return
 	}

@@ -130,8 +130,9 @@ func main() {
 
 	// Protocol components
 	callbackClient := protocol.NewHTTPClient(cfg.AllowPrivateCallbacks)
-	settlementExecutor := protocol.NewSettlementExecutor(settlementRepo, wsManager, callbackClient)
-	protocolProvider := protocol.NewProviderHandler(listingRepo, stockRepo, exchangeRepo, obRepo, historySvc, marketSvc, extExchRepo, settlementExecutor)
+	settlementExecutor := protocol.NewSettlementExecutor(marketSvc, settlementRepo, extExchRepo, wsManager, callbackClient,
+		time.Duration(cfg.SettlementTimeoutSeconds)*time.Second)
+	protocolProvider := protocol.NewProviderHandler(listingRepo, stockRepo, exchangeRepo, obRepo, historySvc, marketSvc, settlementExecutor)
 	callbackHandler := protocol.NewCallbackHandler()
 	wsHandler := protocol.NewWSHandler(wsManager, bankRepo, protocolProvider)
 
@@ -172,6 +173,7 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go marketSvc.StartExpiryLoop(ctx)
+	go settlementExecutor.StartTimeoutLoop(ctx)
 
 	// Run seeding in background goroutine
 	go func() {

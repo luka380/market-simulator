@@ -56,7 +56,7 @@ func (s *AdminService) GetStats() (*MarketStats, error) {
 	s.db.Table("listings").Count(&stats.TotalListings)
 	s.db.Table("trades").Count(&stats.TotalTrades)
 	s.db.Table("order_book_entries").Where("status = 'active'").Count(&stats.ActiveOrders)
-	s.db.Table("reservations").Where("status = 'pending'").Count(&stats.ActiveReservations)
+	s.db.Table("reservations").Where("status IN ('pending','settling')").Count(&stats.ActiveReservations)
 	s.db.Table("sim_agents").Count(&stats.TotalAgents)
 	s.db.Table("banks").Count(&stats.RegisteredBanks)
 

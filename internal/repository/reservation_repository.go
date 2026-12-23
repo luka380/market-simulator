@@ -31,13 +31,9 @@ func (r *ReservationRepository) GetMatchesByReservation(resID uint64) ([]model.R
 	return matches, err
 }
 
-func (r *ReservationRepository) FindExpired() ([]model.Reservation, error) {
+// FindExpired returns the reservations in the given state whose time is over.
+func (r *ReservationRepository) FindExpired(status string) ([]model.Reservation, error) {
 	var reservations []model.Reservation
-	err := r.db.Where("status = 'pending' AND expires_at < ?", time.Now()).Find(&reservations).Error
+	err := r.db.Where("status = ? AND expires_at < ?", status, time.Now()).Find(&reservations).Error
 	return reservations, err
-}
-
-func (r *ReservationRepository) UpdateStatus(res *model.Reservation, status string) error {
-	res.Status = status
-	return r.db.Save(res).Error
 }

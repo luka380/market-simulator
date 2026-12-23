@@ -31,8 +31,11 @@ type Config struct {
 
 	SimulationTickSeconds int
 	ReservationTTLSeconds int
-	ExchangeHoursEnabled  bool
-	AgentOrderTTLSeconds  int
+	// SettlementTimeoutSeconds is how long a settlement may take after a client
+	// has confirmed.
+	SettlementTimeoutSeconds int
+	ExchangeHoursEnabled     bool
+	AgentOrderTTLSeconds     int
 
 	SeedStockCount  int
 	SeedAgentCount  int
@@ -70,8 +73,10 @@ func Load() (*Config, error) {
 
 		SimulationTickSeconds: r.positive("SIMULATION_TICK_SECONDS", 15),
 		ReservationTTLSeconds: r.positive("RESERVATION_TTL_SECONDS", 30),
-		ExchangeHoursEnabled:  r.boolean("EXCHANGE_HOURS_ENABLED", false),
-		AgentOrderTTLSeconds:  r.positive("AGENT_ORDER_TTL_SECONDS", 300),
+		// The call to the client alone may take 10 seconds.
+		SettlementTimeoutSeconds: r.atLeast("SETTLEMENT_TIMEOUT_SECONDS", 15, 60),
+		ExchangeHoursEnabled:     r.boolean("EXCHANGE_HOURS_ENABLED", false),
+		AgentOrderTTLSeconds:     r.positive("AGENT_ORDER_TTL_SECONDS", 300),
 
 		SeedStockCount:  r.positive("SEED_STOCK_COUNT", 200),
 		SeedAgentCount:  r.positive("SEED_AGENT_COUNT", 100),
@@ -119,13 +124,17 @@ func (r *reader) secret(key string) string {
 }
 
 func (r *reader) positive(key string, fallback int) int {
+	return r.atLeast(key, 1, fallback)
+}
+
+func (r *reader) atLeast(key string, lowest, fallback int) int {
 	v := os.Getenv(key)
 	if v == "" {
 		return fallback
 	}
 	i, err := strconv.Atoi(v)
-	if err != nil || i < 1 {
-		r.problems = append(r.problems, fmt.Sprintf("%s must be a positive whole number, not %q", key, v))
+	if err != nil || i < lowest {
+		r.problems = append(r.problems, fmt.Sprintf("%s must be a whole number of at least %d, not %q", key, lowest, v))
 	}
 	return i
 }

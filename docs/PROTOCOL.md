@@ -236,13 +236,23 @@ GET /exchanges/:exchange_id/protocol/reserve/:id
 }
 ```
 
+`status` is one of:
+
+| Status      | Meaning                                                                                  |
+|-------------|------------------------------------------------------------------------------------------|
+| `pending`   | Reserved until `expires_at`, waiting for confirm or cancel                               |
+| `settling`  | Confirmed by the client; the settlement has to end before `expires_at`, which was moved  |
+| `confirmed` | The settlement is complete and the trades are made                                       |
+| `cancelled` | Cancelled by the client, or the settlement failed; the orders are released               |
+| `expired`   | Not confirmed in time; the orders are released                                           |
+
 #### Confirm Reservation
 
 ```
 POST /exchanges/:exchange_id/protocol/reserve/:id/confirm
 ```
 
-Executes the reserved trades. Triggers the settlement saga.
+Starts the settlement (section 4). The orders stay reserved for the client and the trades are made when the settlement is complete. A confirmed reservation cannot be cancelled any more.
 
 **Request Body:**
 ```json
@@ -456,7 +466,7 @@ POST /protocol/webhook/order-fill
 
 ## 4. Settlement Saga
 
-When a reservation is confirmed, the provider initiates a settlement saga to transfer assets between exchanges.
+When a client confirms a reservation, the provider exchanges stock and payment with it. Until that is complete the reserved orders stay locked and no trade is made, so there is nothing to take back from the other side of the market if it fails.
 
 ### Buy Settlement Flow
 
@@ -465,17 +475,24 @@ When a reservation is confirmed, the provider initiates a settlement saga to tra
 3. Provider delivers stock to client via `POST /protocol/receive-stock` (`type: delivery`)
 4. Settlement moves to `stock_delivered`
 5. Client sends payment to provider via `POST /protocol/receive-payment` (`type: payment`)
-6. Settlement moves to `settled`
+6. The trades are made and the settlement moves to `settled`
 
 ### Sell Settlement Flow
 
 1. Client confirms sell reservation on provider
 2. Provider sends payment to client via `POST /protocol/receive-payment` (`type: payment`)
-3. Settlement moves to `settled`
+3. The trades are made and the settlement moves to `settled`
 
 ### Failures
 
-If a delivery fails, the settlement moves to `settlement_failed` and stays there. The trade itself is not reversed. The protocol reserves `type: reversal` in both callbacks for that, but the simulator does not send it yet. There is also no deadline for the client's payment.
+A settlement fails if the client cannot be reached, answers with an error, or, when it buys, does not pay within `SETTLEMENT_TIMEOUT_SECONDS` (60 by default) of its confirmation. Then, in one step and only once:
+
+- the settlement moves to `settlement_failed` and the reservation to `cancelled`
+- the reserved orders return to the book with the cash or units that were locked behind them; no trade is recorded
+
+A payment that arrives later is answered with `payment_rejected`.
+
+The provider then sends the message of the delivery again with `type: reversal`. The client must take back the stock, or return the money, that it booked for this `reservation_id`, and ignore the message if it booked nothing. The reversal is sent once, without retries. If it may have been lost, `GET /reserve/:id` shows the outcome.
 
 Orders placed with `POST /orders` do not start a settlement; their fills are reported by the order itself and by `order_fill` events.
 
@@ -483,10 +500,10 @@ Orders placed with `POST /orders` do not start a settlement; their fills are rep
 
 | Status              | Description                                     |
 |---------------------|-------------------------------------------------|
-| `confirming`        | Settlement created, processing started          |
+| `confirming`        | Settlement created, stock or payment is being sent |
 | `stock_delivered`   | Stock delivered, awaiting payment               |
-| `settled`           | Both sides fulfilled, trade complete            |
-| `settlement_failed` | The delivery failed |
+| `settled`           | Both sides fulfilled, trades made               |
+| `settlement_failed` | Failed or not paid in time; everything released |
 
 ---
 
@@ -509,6 +526,7 @@ All errors follow the standard envelope:
 | `not_found`         | 404         | Stock, listing, order, or reservation not found |
 | `reserve_failed`    | 400         | Reservation could not be created (e.g., insufficient liquidity) |
 | `confirm_failed`    | 400         | Reservation could not be confirmed             |
+| `payment_rejected`  | 400         | Wrong amount, or no payment is due (any more)  |
 | `cancel_failed`     | 400         | Reservation or order could not be cancelled    |
 | `order_failed`      | 400         | Order could not be placed                      |
 | `unauthorized`      | 401         | Missing or invalid X-Protocol-Key              |
@@ -708,6 +726,8 @@ During the settlement saga the provider attempts to deliver assets by pushing `r
 {"event": "receive_stock", "data": {"ticker": "APXT", "quantity": 50, "price": "52.30", "total_cost": "2615.00", "type": "delivery"}}
 {"event": "receive_payment", "data": {"amount": "2615.00", "currency": "USD", "type": "payment"}}
 ```
+
+A failed settlement sends the same event again with `"type": "reversal"`.
 
 If the bank is **not connected** via WebSocket (`IsBankConnected` returns false), the provider falls back to the REST callback URL supplied in the `confirm_reservation` params.
 

@@ -164,6 +164,43 @@ func LoadEntry(t testing.TB, db *gorm.DB, id uint64) model.OrderBookEntry {
 	return e
 }
 
+// Books describes everything a trade changes: balances, holdings, the order
+// book, bank orders and the number of trades. Two equal texts mean that nothing
+// was gained or lost in between.
+func Books(t testing.TB, db *gorm.DB) string {
+	t.Helper()
+	var b strings.Builder
+	load := func(into any) {
+		if err := db.Order("id").Find(into).Error; err != nil {
+			t.Fatalf("load %T: %v", into, err)
+		}
+	}
+	var agents []model.SimAgent
+	load(&agents)
+	for _, a := range agents {
+		fmt.Fprintf(&b, "agent %d: cash %s, locked %s\n", a.ID, a.CashBalance, a.LockedCash)
+	}
+	var holdings []model.SimAgentHolding
+	load(&holdings)
+	for _, h := range holdings {
+		fmt.Fprintf(&b, "agent %d: %d of listing %d, locked %d\n", h.AgentID, h.Quantity, h.ListingID, h.LockedQuantity)
+	}
+	var entries []model.OrderBookEntry
+	load(&entries)
+	for _, e := range entries {
+		fmt.Fprintf(&b, "entry %d: %s, %d left, reserved: %v\n", e.ID, e.Status, e.RemainingQuantity, e.ReservedUntil != nil)
+	}
+	var orders []model.BankOrder
+	load(&orders)
+	for _, o := range orders {
+		fmt.Fprintf(&b, "bank order %d: %s, %d filled\n", o.ID, o.Status, o.FilledQuantity)
+	}
+	var trades int64
+	db.Model(&model.Trade{}).Count(&trades)
+	fmt.Fprintf(&b, "%d trades\n", trades)
+	return b.String()
+}
+
 // WantDecimal fails the test when the two amounts differ.
 func WantDecimal(t testing.TB, what string, got decimal.Decimal, want string) {
 	t.Helper()

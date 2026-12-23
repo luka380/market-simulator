@@ -29,13 +29,18 @@ func (r *ProtocolSettlementRepository) GetByReservationID(resID uint64) (*model.
 	return &s, err
 }
 
-func (r *ProtocolSettlementRepository) UpdateStatus(id uint64, status string) error {
-	return r.db.Model(&model.ProtocolSettlement{}).Where("id = ?", id).Update("status", status).Error
+// MarkDelivered records that the stock has been sent and payment is due. The
+// client may have paid before the delivery call returned, and that later state
+// must not be overwritten. It reports whether the state changed.
+func (r *ProtocolSettlementRepository) MarkDelivered(id uint64) (bool, error) {
+	result := r.db.Model(&model.ProtocolSettlement{}).Where("id = ? AND status = 'confirming'", id).Update("status", "stock_delivered")
+	return result.RowsAffected == 1, result.Error
 }
 
-// Transition moves a settlement to a new status only if it is still in one of
-// the given states. It reports whether it did.
-func (r *ProtocolSettlementRepository) Transition(id uint64, from []string, to string) (bool, error) {
-	result := r.db.Model(&model.ProtocolSettlement{}).Where("id = ? AND status IN ?", id, from).Update("status", to)
+// CloseOpen gives the unfinished settlement of a reservation its final status.
+// It reports whether there was one.
+func (r *ProtocolSettlementRepository) CloseOpen(reservationID uint64, status string) (bool, error) {
+	result := r.db.Model(&model.ProtocolSettlement{}).
+		Where("reservation_id = ? AND status IN ('confirming','stock_delivered')", reservationID).Update("status", status)
 	return result.RowsAffected == 1, result.Error
 }

@@ -1,94 +1,150 @@
 package protocol
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net/http"
+	"time"
 
 	"github.com/shopspring/decimal"
 
 	"github.com/market-simulator/internal/model"
 	"github.com/market-simulator/internal/repository"
+	"github.com/market-simulator/internal/service"
 )
 
+// The two things a settlement message can say about stock or money.
+const (
+	messageDelivery = "delivery"
+	messageReversal = "reversal"
+)
+
+// SettlementExecutor exchanges stock and payment with a client that confirmed a
+// reservation. The market trades only when that has worked. If it fails or the
+// client does not pay in time, the reservation is released and the client is
+// told to undo what it received.
 type SettlementExecutor struct {
+	market         *service.MarketService
 	settlementRepo *repository.ProtocolSettlementRepository
+	externalRepo   *repository.ExternalExchangeRepository
 	wsManager      *WSManager
 	httpClient     *http.Client
+	timeout        time.Duration
 }
 
-func NewSettlementExecutor(settlementRepo *repository.ProtocolSettlementRepository, wsManager *WSManager, httpClient *http.Client) *SettlementExecutor {
-	return &SettlementExecutor{settlementRepo: settlementRepo, wsManager: wsManager, httpClient: httpClient}
+func NewSettlementExecutor(
+	market *service.MarketService,
+	settlementRepo *repository.ProtocolSettlementRepository,
+	externalRepo *repository.ExternalExchangeRepository,
+	wsManager *WSManager,
+	httpClient *http.Client,
+	timeout time.Duration,
+) *SettlementExecutor {
+	return &SettlementExecutor{
+		market: market, settlementRepo: settlementRepo, externalRepo: externalRepo,
+		wsManager: wsManager, httpClient: httpClient, timeout: timeout,
+	}
 }
 
-// Settle delivers what the exchange owes for a confirmed reservation: stock when
-// the client bought, payment when it sold. It pushes over WebSocket when the
-// bank is connected and calls the REST callback otherwise. Run it in a goroutine.
-func (e *SettlementExecutor) Settle(settlement *model.ProtocolSettlement, counterpartyKey string, bankID uint64) {
+// Start accepts the confirmation of a reservation and settles it in the
+// background.
+func (e *SettlementExecutor) Start(bankID, reservationID uint64, callbackURL string) error {
+	settlement, err := e.market.StartSettlement(bankID, reservationID, callbackURL, e.timeout)
+	if err != nil {
+		return err
+	}
+	go e.settle(settlement, bankID)
+	return nil
+}
+
+// settle sends what the exchange owes: stock when the client buys, payment when
+// it sells. A sale is complete then; a purchase waits for RecordPayment.
+func (e *SettlementExecutor) settle(settlement *model.ProtocolSettlement, bankID uint64) {
+	if err := e.send(settlement, bankID, messageDelivery); err != nil {
+		e.fail(settlement, bankID, err.Error())
+		return
+	}
 	if settlement.Direction == "sell" {
-		e.ExecuteSellSettlement(settlement, settlement.CounterpartyURL, counterpartyKey, bankID)
+		// If this fails, the settlement stays open and FailOverdue reverses it.
+		if err := e.market.Confirm(bankID, *settlement.ReservationID); err != nil {
+			log.Printf("WARN: settlement %d: paid, but the trade failed: %v", settlement.ID, err)
+			return
+		}
+		log.Printf("settlement %d: settled", settlement.ID)
 		return
 	}
-	e.ExecuteBuySettlement(settlement, settlement.CounterpartyURL, counterpartyKey, bankID)
+	delivered, err := e.settlementRepo.MarkDelivered(settlement.ID)
+	if err != nil {
+		log.Printf("WARN: settlement %d: could not record the delivery: %v", settlement.ID, err)
+	} else if delivered {
+		log.Printf("settlement %d: stock delivered, waiting for payment", settlement.ID)
+	}
 }
 
-// advance moves a settlement out of "confirming". A buyer may pay before the
-// delivery call returns, and that later state must not be overwritten.
-func (e *SettlementExecutor) advance(settlement *model.ProtocolSettlement, status string) {
-	if _, err := e.settlementRepo.Transition(settlement.ID, []string{"confirming"}, status); err != nil {
-		log.Printf("WARN: settlement %d: could not record %s: %v", settlement.ID, status, err)
+// fail releases the reservation and tells the client to undo what it received.
+// If the settlement has ended in the meantime, nothing happens.
+func (e *SettlementExecutor) fail(settlement *model.ProtocolSettlement, bankID uint64, reason string) {
+	if err := e.market.ReleaseSettlement(bankID, *settlement.ReservationID); err != nil {
+		log.Printf("WARN: settlement %d: failed (%s), but not released: %v", settlement.ID, reason, err)
 		return
 	}
-	log.Printf("settlement %d: %s", settlement.ID, status)
+	log.Printf("WARN: settlement %d: failed and released: %s", settlement.ID, reason)
+	// Without an answer nobody knows whether the client received the delivery,
+	// so the reversal is always sent.
+	go func() {
+		if err := e.send(settlement, bankID, messageReversal); err != nil {
+			log.Printf("WARN: settlement %d: reversal not delivered: %v", settlement.ID, err)
+		}
+	}()
 }
 
-// deliver sends one settlement event over WebSocket or, failing that, REST.
-func (e *SettlementExecutor) deliver(settlement *model.ProtocolSettlement, bankID uint64, event WSEvent, viaREST func() error, done string) {
-	if e.wsManager != nil && e.wsManager.IsBankConnected(bankID) {
-		e.wsManager.SendToBank(bankID, event)
-		e.advance(settlement, done)
-		return
+// send pushes one message over WebSocket when the bank is connected and calls
+// its REST callback otherwise.
+func (e *SettlementExecutor) send(settlement *model.ProtocolSettlement, bankID uint64, kind string) error {
+	// Banks that registered an exchange of their own received a key for it.
+	key := ""
+	if ext, err := e.externalRepo.FindByBankID(bankID); err == nil {
+		key = ext.ProtocolKey
 	}
-	if err := viaREST(); err != nil {
-		log.Printf("WARN: settlement %d: %s failed: %v", settlement.ID, event.Event, err)
-		e.advance(settlement, "settlement_failed")
-		return
-	}
-	e.advance(settlement, done)
-}
+	client := NewClient(e.httpClient, settlement.CounterpartyURL, key)
 
-// ExecuteBuySettlement delivers stock to a client that bought from this
-// exchange. The settlement then waits for RecordPayment.
-func (e *SettlementExecutor) ExecuteBuySettlement(settlement *model.ProtocolSettlement, counterpartyURL, counterpartyKey string, bankID uint64) {
-	delivery := ReceiveStockRequest{
+	if settlement.Direction == "sell" {
+		if kind == messageDelivery {
+			kind = "payment" // the name of the protocol for a delivery of money
+		}
+		payment := ReceivePaymentRequest{
+			ReservationID: settlement.ReservationID,
+			OrderID:       settlement.OrderID,
+			Amount:        settlement.TotalCost,
+			Currency:      "USD",
+			Type:          kind,
+		}
+		if e.wsManager.IsBankConnected(bankID) {
+			e.wsManager.SendToBank(bankID, WSEvent{Event: "receive_payment", Data: payment})
+			return nil
+		}
+		return client.SendPayment(payment)
+	}
+	stock := ReceiveStockRequest{
 		ReservationID: settlement.ReservationID,
 		OrderID:       settlement.OrderID,
 		Ticker:        settlement.Ticker,
 		Quantity:      settlement.Quantity,
 		Price:         settlement.Price,
 		TotalCost:     settlement.TotalCost,
-		Type:          "delivery",
+		Type:          kind,
 	}
-	e.deliver(settlement, bankID, WSEvent{Event: "receive_stock", Data: delivery},
-		func() error { return NewClient(e.httpClient, counterpartyURL, counterpartyKey).DeliverStock(delivery) }, "stock_delivered")
+	if e.wsManager.IsBankConnected(bankID) {
+		e.wsManager.SendToBank(bankID, WSEvent{Event: "receive_stock", Data: stock})
+		return nil
+	}
+	return client.DeliverStock(stock)
 }
 
-// ExecuteSellSettlement pays a client that sold stock to this exchange.
-func (e *SettlementExecutor) ExecuteSellSettlement(settlement *model.ProtocolSettlement, counterpartyURL, counterpartyKey string, bankID uint64) {
-	payment := ReceivePaymentRequest{
-		ReservationID: settlement.ReservationID,
-		OrderID:       settlement.OrderID,
-		Amount:        settlement.TotalCost,
-		Currency:      "USD",
-		Type:          "payment",
-	}
-	e.deliver(settlement, bankID, WSEvent{Event: "receive_payment", Data: payment},
-		func() error { return NewClient(e.httpClient, counterpartyURL, counterpartyKey).SendPayment(payment) }, "settled")
-}
-
-// RecordPayment completes a buy settlement when the client pays for the stock.
-// The caller must have checked that the reservation belongs to the client.
-func (e *SettlementExecutor) RecordPayment(reservationID uint64, amount decimal.Decimal) error {
+// RecordPayment completes a purchase when the client pays for the stock. The
+// caller must have checked that the reservation belongs to the bank.
+func (e *SettlementExecutor) RecordPayment(bankID, reservationID uint64, amount decimal.Decimal) error {
 	settlement, err := e.settlementRepo.GetByReservationID(reservationID)
 	if err != nil {
 		return fmt.Errorf("no settlement for reservation %d", reservationID)
@@ -99,52 +155,43 @@ func (e *SettlementExecutor) RecordPayment(reservationID uint64, amount decimal.
 	if !amount.Equal(settlement.TotalCost) {
 		return fmt.Errorf("payment of %s does not match the amount due, %s", amount, settlement.TotalCost)
 	}
-	ok, err := e.settlementRepo.Transition(settlement.ID, []string{"confirming", "stock_delivered"}, "settled")
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return fmt.Errorf("settlement of reservation %d is not awaiting payment", reservationID)
+	if err := e.market.Confirm(bankID, reservationID); err != nil {
+		return fmt.Errorf("payment not accepted: %w", err)
 	}
 	log.Printf("settlement %d: settled", settlement.ID)
 	return nil
 }
 
-// CompensateBuySettlement reverses a failed buy settlement.
-func (e *SettlementExecutor) CompensateBuySettlement(settlement *model.ProtocolSettlement, counterpartyURL, counterpartyKey string) {
-	client := NewClient(e.httpClient, counterpartyURL, counterpartyKey)
-	if settlement.Status == "stock_delivered" {
-		err := client.DeliverStock(ReceiveStockRequest{
-			ReservationID: settlement.ReservationID,
-			OrderID:       settlement.OrderID,
-			Ticker:        settlement.Ticker,
-			Quantity:      settlement.Quantity,
-			Price:         settlement.Price,
-			TotalCost:     settlement.TotalCost,
-			Type:          "reversal",
-		})
-		if err != nil {
-			log.Printf("WARN: settlement %d: compensation reversal failed: %v", settlement.ID, err)
-		}
+// FailOverdue fails every settlement that has passed its deadline: the client
+// did not pay, or the service stopped before the settlement ended.
+func (e *SettlementExecutor) FailOverdue() error {
+	overdue, err := e.market.OverdueSettlements()
+	if err != nil {
+		return err
 	}
-	_ = e.settlementRepo.UpdateStatus(settlement.ID, "settlement_failed")
+	for _, res := range overdue {
+		settlement, err := e.settlementRepo.GetByReservationID(res.ID)
+		if err != nil {
+			log.Printf("WARN: load settlement of reservation %d: %v", res.ID, err)
+			continue
+		}
+		e.fail(settlement, res.BankID, "not completed in time")
+	}
+	return nil
 }
 
-// CreateSettlement creates a new settlement record.
-func (e *SettlementExecutor) CreateSettlement(reservationID, orderID *uint64, direction, ticker string, quantity int64, totalCost decimal.Decimal, counterpartyURL string) (*model.ProtocolSettlement, error) {
-	settlement := &model.ProtocolSettlement{
-		ReservationID:   reservationID,
-		OrderID:         orderID,
-		Direction:       direction,
-		Ticker:          ticker,
-		Quantity:        quantity,
-		Price:           totalCost.DivRound(decimal.NewFromInt(quantity), 8), // average over all matches
-		TotalCost:       totalCost,
-		CounterpartyURL: counterpartyURL,
-		Status:          "confirming",
+// StartTimeoutLoop calls FailOverdue every few seconds until ctx ends.
+func (e *SettlementExecutor) StartTimeoutLoop(ctx context.Context) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			if err := e.FailOverdue(); err != nil {
+				log.Printf("WARN: overdue settlements: %v", err)
+			}
+		case <-ctx.Done():
+			return
+		}
 	}
-	if err := e.settlementRepo.Create(settlement); err != nil {
-		return nil, fmt.Errorf("create settlement: %w", err)
-	}
-	return settlement, nil
 }

@@ -38,20 +38,22 @@ var local = protocol.NewHTTPClient(true)
 
 // exchange is a running simulator with one listed stock, TST, and one bank.
 type exchange struct {
-	t       *testing.T
-	db      *gorm.DB
-	engine  *orderbook.Engine
-	manager *protocol.WSManager
-	url     string // base URL of the protocol API of the listing's exchange
-	root    string
-	listing model.Listing
-	bank    model.Bank
+	t           *testing.T
+	db          *gorm.DB
+	engine      *orderbook.Engine
+	manager     *protocol.WSManager
+	settlements *protocol.SettlementExecutor
+	url         string // base URL of the protocol API of the listing's exchange
+	root        string
+	listing     model.Listing
+	bank        model.Bank
 }
 
 // settings are the parts of the configuration that tests change.
 type settings struct {
 	callbacks *http.Client
 	limit     int
+	timeout   time.Duration // for settlements, a minute if zero
 }
 
 func newExchange(t *testing.T) *exchange {
@@ -61,6 +63,9 @@ func newExchange(t *testing.T) *exchange {
 
 func newExchangeWith(t *testing.T, s settings) *exchange {
 	t.Helper()
+	if s.timeout == 0 {
+		s.timeout = time.Minute
+	}
 	db := testutil.NewDB(t)
 	limiter := middleware.NewRateLimiter(s.limit)
 	listingRepo, stockRepo := repository.NewListingRepository(db), repository.NewStockRepository(db)
@@ -75,8 +80,8 @@ func newExchangeWith(t *testing.T, s settings) *exchange {
 	listingSvc := service.NewListingService(listingRepo, exchangeRepo)
 	manager := protocol.NewWSManager()
 	engine.OnTrade(protocol.NewTradeFeed(db, manager).Publish)
-	settlements := protocol.NewSettlementExecutor(repository.NewProtocolSettlementRepository(db), manager, s.callbacks)
-	provider := protocol.NewProviderHandler(listingRepo, stockRepo, exchangeRepo, ob, historySvc, marketSvc, extRepo, settlements)
+	settlements := protocol.NewSettlementExecutor(marketSvc, repository.NewProtocolSettlementRepository(db), extRepo, manager, s.callbacks, s.timeout)
+	provider := protocol.NewProviderHandler(listingRepo, stockRepo, exchangeRepo, ob, historySvc, marketSvc, settlements)
 
 	router := handler.SetupRouter(handler.NewBankHandler(bankRepo),
 		handler.NewExchangeHandler(service.NewExchangeService(exchangeRepo), listingSvc),
@@ -89,7 +94,7 @@ func newExchangeWith(t *testing.T, s settings) *exchange {
 	t.Cleanup(srv.Close)
 
 	listing := testutil.Listing(t, db, "TST", "100")
-	return &exchange{t: t, db: db, engine: engine, manager: manager, listing: listing, bank: testutil.Bank(t, db, "client"),
+	return &exchange{t: t, db: db, engine: engine, manager: manager, settlements: settlements, listing: listing, bank: testutil.Bank(t, db, "client"),
 		root: srv.URL, url: srv.URL + "/exchanges/1/protocol"}
 }
 
@@ -141,6 +146,21 @@ func newCounterparty(t *testing.T, code int) *counterparty {
 	}))
 	t.Cleanup(c.Close)
 	return c
+}
+
+// waitMessage polls until the last message to a path has the given type.
+func (c *counterparty) waitMessage(t *testing.T, path, kind string) {
+	t.Helper()
+	var last struct{ Type string }
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+		c.mu.Lock()
+		_ = json.Unmarshal(c.got[path], &last)
+		c.mu.Unlock()
+		if last.Type == kind {
+			return
+		}
+	}
+	t.Errorf("last message to %s has type %q, want %q", path, last.Type, kind)
 }
 
 func (c *counterparty) calls() int {

@@ -16,6 +16,7 @@ import (
 
 	"github.com/market-simulator/internal/app"
 	"github.com/market-simulator/internal/cache"
+	"github.com/market-simulator/internal/influx"
 	"github.com/market-simulator/internal/model"
 	"github.com/market-simulator/internal/orderbook"
 	"github.com/market-simulator/internal/protocol"
@@ -55,6 +56,8 @@ type settings struct {
 	limit     int
 	timeout   time.Duration // for settlements, a minute if zero
 	cache     *cache.Cache
+	influx    *influx.Client
+	ttl       time.Duration // for reservations, a minute if zero
 }
 
 func newExchange(t *testing.T) *exchange {
@@ -67,10 +70,13 @@ func newExchangeWith(t *testing.T, s settings) *exchange {
 	if s.timeout == 0 {
 		s.timeout = time.Minute
 	}
+	if s.ttl == 0 {
+		s.ttl = time.Minute
+	}
 	db := testutil.NewDB(t)
 	simulator := app.New(db, app.Options{
-		Cache: s.cache, Now: time.Now, AdminKey: adminKey, SelfURL: "http://self", RateLimitPerMinute: s.limit,
-		Callbacks: s.callbacks, ReservationTTL: time.Minute, SettlementTimeout: s.timeout, AgentOrderTTL: time.Minute,
+		Cache: s.cache, Influx: s.influx, Now: time.Now, AdminKey: adminKey, SelfURL: "http://self", RateLimitPerMinute: s.limit,
+		Callbacks: s.callbacks, ReservationTTL: s.ttl, SettlementTimeout: s.timeout, AgentOrderTTL: time.Minute,
 	})
 	srv := httptest.NewServer(simulator.Router)
 	t.Cleanup(srv.Close)

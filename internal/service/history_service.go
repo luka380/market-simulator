@@ -44,7 +44,7 @@ func (s *HistoryService) GetCandles(listingID uint64, interval, fromText, toText
 		return nil, &validationError{"from must be before to", ErrInvalidHistoryRequest}
 	}
 	if s.influxClient == nil {
-		return nil, nil
+		return []influx.CandlePoint{}, nil
 	}
 	return s.influxClient.QueryCandles(listingID, interval, from, to)
 }

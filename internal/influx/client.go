@@ -124,6 +124,17 @@ schema.tagValues(bucket: %q, tag: "listing_id", start: %s, stop: %s)`,
 //
 // Supported interval values: "1m", "5m", "15m", "1h", "4h", "1d".
 func (c *Client) QueryCandles(listingID uint64, interval string, from, to time.Time) ([]CandlePoint, error) {
+	intervalDur, err := ParseInterval(interval)
+	if err != nil {
+		return nil, err
+	}
+	// Candles begin at whole intervals of the clock (UTC), and the first and the
+	// last one are complete. Otherwise the same candle would look different in
+	// every answer.
+	from = from.UTC().Truncate(intervalDur)
+	if end := to.UTC().Truncate(intervalDur); end.Before(to) {
+		to = end.Add(intervalDur)
+	}
 	query := fmt.Sprintf(
 		`from(bucket: "%s")
         |> range(start: %s, stop: %s)
@@ -139,11 +150,6 @@ func (c *Client) QueryCandles(listingID uint64, interval string, from, to time.T
 	result, err := c.queryAPI.Query(context.Background(), query)
 	if err != nil {
 		return nil, fmt.Errorf("influx query: %w", err)
-	}
-
-	intervalDur, err := ParseInterval(interval)
-	if err != nil {
-		return nil, err
 	}
 
 	var raw []rawPoint
@@ -168,7 +174,7 @@ func (c *Client) QueryCandles(listingID uint64, interval string, from, to time.T
 		return nil, result.Err()
 	}
 
-	return bucketCandles(raw, from, intervalDur), nil
+	return bucketCandles(raw, intervalDur), nil
 }
 
 // ParseInterval converts a human-readable interval string to a time.Duration.
@@ -191,63 +197,18 @@ func ParseInterval(interval string) (time.Duration, error) {
 	}
 }
 
-// bucketCandles groups raw price points into OHLCV candles aligned to interval
-// boundaries starting from `from`. Points are assumed to be in chronological order.
-func bucketCandles(raw []rawPoint, from time.Time, interval time.Duration) []CandlePoint {
-	if len(raw) == 0 {
-		return nil
-	}
-
-	type bucket struct {
-		open   float64
-		high   float64
-		low    float64
-		close  float64
-		volume int64
-	}
-
-	buckets := make(map[int64]*bucket)
-	var bucketOrder []int64
-	seen := make(map[int64]bool)
-
-	for _, rp := range raw {
-		offset := rp.ts.Sub(from)
-		if offset < 0 {
-			continue
+// bucketCandles groups raw price points, which are in chronological order, into
+// OHLCV candles. A candle begins at a whole interval of the clock.
+func bucketCandles(raw []rawPoint, interval time.Duration) []CandlePoint {
+	candles := []CandlePoint{}
+	for _, p := range raw {
+		start := p.ts.UTC().Truncate(interval)
+		if len(candles) == 0 || !candles[len(candles)-1].Timestamp.Equal(start) {
+			candles = append(candles, CandlePoint{Open: p.price, High: p.high, Low: p.low, Timestamp: start})
 		}
-		key := int64(offset / interval)
-
-		if !seen[key] {
-			seen[key] = true
-			bucketOrder = append(bucketOrder, key)
-			buckets[key] = &bucket{
-				open:   rp.price,
-				high:   rp.high,
-				low:    rp.low,
-				close:  rp.price,
-				volume: rp.volume,
-			}
-		} else {
-			b := buckets[key]
-			b.high = math.Max(b.high, rp.high)
-			b.low = math.Min(b.low, rp.low)
-			b.close = rp.price
-			b.volume += rp.volume
-		}
-	}
-
-	candles := make([]CandlePoint, 0, len(bucketOrder))
-	for _, key := range bucketOrder {
-		b := buckets[key]
-		ts := from.Add(time.Duration(key) * interval)
-		candles = append(candles, CandlePoint{
-			Open:      b.open,
-			High:      b.high,
-			Low:       b.low,
-			Close:     b.close,
-			Volume:    b.volume,
-			Timestamp: ts,
-		})
+		c := &candles[len(candles)-1]
+		c.High, c.Low, c.Close = math.Max(c.High, p.high), math.Min(c.Low, p.low), p.price
+		c.Volume += p.volume
 	}
 	return candles
 }

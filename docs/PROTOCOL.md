@@ -384,7 +384,7 @@ Returns current order status and fill history in the form of the answer above. A
 DELETE /exchanges/:exchange_id/protocol/orders/:id
 ```
 
-Cancels what is not filled yet. Earlier fills stay valid.
+Cancels what is not filled yet. Earlier fills stay, and their settlements go on.
 
 **Response:**
 ```json
@@ -461,7 +461,7 @@ POST /exchanges/:exchange_id/protocol/receive-payment    client → provider: mo
 #### Order Fill Webhook
 
 ```
-POST /protocol/webhook/order-fill
+POST {callback_url}/webhook/order-fill
 ```
 
 Called by the provider for every fill of an order that was placed with a `callback_url`. `filled_quantity`, `remaining_quantity` and `order_status` (`partial` or `filled`) describe the order right after this fill. The calls for one bank arrive one after another, in the order of the fills. The first can arrive before the answer to the request that placed the order.
@@ -573,6 +573,7 @@ All errors follow the standard envelope:
 | `unauthorized`      | 401         | Missing or invalid X-Protocol-Key              |
 | `rate_limited`      | 429         | Too many requests; wait as long as `Retry-After` says |
 | `internal_error`    | 500         | Server-side error                              |
+| `parse_error`, `unknown_method` | WebSocket only | Not valid JSON, or no such method |
 
 ---
 
@@ -618,7 +619,7 @@ A client wants to place a standing buy order that stays on the book.
    <- { "order_id": 12, "status": "active", "filled_quantity": 0 }
 
 2. GET /exchanges/1/protocol/orders/12
-   <- { "order_id": 12, "status": "active", "filled_quantity": 0 }
+   <- { "order_id": 12, "status": "partial", "filled_quantity": 40 }
 
    (Each fill is sent to https://bank-b.example.com/protocol/webhook/order-fill
     and appears here and as an order_fill event over WebSocket.
@@ -629,7 +630,7 @@ A client wants to place a standing buy order that stays on the book.
       { "order_id": 12, "settlement_id": 4, "amount": "6800.00", "currency": "USD", "type": "payment" }
 
 3. DELETE /exchanges/1/protocol/orders/12
-   <- { "status": "cancelled", "filled_quantity": 0, "remaining_cancelled": 100 }
+   <- { "status": "cancelled", "filled_quantity": 40, "remaining_cancelled": 60 }
 ```
 
 ### Example 3: Cancel a Reservation

@@ -18,7 +18,7 @@ type Reservation struct {
 	TotalPrice    decimal.Decimal `gorm:"type:numeric(18,8);not null" json:"total_price"`
 	Status        string          `gorm:"type:varchar(10);not null;default:'pending'" json:"status"`
 	ExpiresAt     time.Time       `gorm:"not null" json:"expires_at"`
-	Version       int64           `gorm:"not null;default:1" json:"version"`
+	Version       int64           `gorm:"not null;default:1" json:"-"`
 	CreatedAt     time.Time       `json:"created_at"`
 }
 

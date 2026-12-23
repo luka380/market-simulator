@@ -1,8 +1,10 @@
 package simulation
 
 import (
+	"cmp"
 	"errors"
 	"log"
+	"slices"
 	"time"
 
 	"gorm.io/gorm"
@@ -74,10 +76,37 @@ func (s *SimulationLoop) closeDay(day, next time.Time) error {
 		}).Error; err != nil {
 			return err
 		}
+		if err := classifyPairs(tx, listings); err != nil {
+			return err
+		}
 		return repository.NewSystemSettingRepository(tx).Set(settingTradingDay, next.Format(time.DateOnly))
 	})
 	if err == nil {
+		s.securities.Forex = nil // load the new classes
 		log.Printf("trading day %s ended: recorded %d listings, volumes start again at zero", day.Format(time.DateOnly), recorded)
 	}
 	return err
+}
+
+// classifyPairs sets the liquidity of the currency pairs by the volumes of the
+// day that ended. The busiest seventh is "high" and the quietest quarter "low",
+// which are the shares they start with. Without any trade nothing changes.
+func classifyPairs(tx *gorm.DB, listings []model.Listing) error {
+	pairs := slices.DeleteFunc(slices.Clone(listings), func(l model.Listing) bool { return l.SecurityType != "forex" })
+	slices.SortStableFunc(pairs, func(a, b model.Listing) int { return cmp.Compare(b.Volume, a.Volume) })
+	if len(pairs) == 0 || pairs[0].Volume == 0 {
+		return nil
+	}
+	for i, l := range pairs {
+		class := "medium"
+		if i < len(pairs)/7 {
+			class = "high"
+		} else if i >= len(pairs)-len(pairs)/4 {
+			class = "low"
+		}
+		if err := tx.Model(&model.ForexPair{}).Where("id = ?", l.SecurityID).Update("liquidity", class).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }

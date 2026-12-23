@@ -9,6 +9,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/market-simulator/internal/model"
 	"github.com/market-simulator/internal/protocol"
 	"github.com/market-simulator/internal/testutil"
 )
@@ -147,6 +148,16 @@ func TestSubscribersSeeTradesAndBanksSeeTheirFills(t *testing.T) {
 	c.event("order_fill", &fill)
 	if fill.OrderID != order.OrderID || fill.OrderStatus != "partial" || fill.RemainingQuantity != 2 {
 		t.Errorf("unexpected fill: %+v", fill)
+	}
+
+	moved := x.listing
+	moved.Price = testutil.Dec("103.5") // the book changed, nothing was traded
+	if err := x.engine.SetPrices([]model.Listing{moved}); err != nil {
+		t.Fatal(err)
+	}
+	c.event("price_update", &price)
+	if price.Price != "103.5" || price.Ticker != "TST" {
+		t.Errorf("price without a trade: %+v", price)
 	}
 
 	c.call("unsubscribe", map[string]any{"channels": []string{"trade", "price_update"}, "tickers": []string{"TST"}})

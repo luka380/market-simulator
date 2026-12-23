@@ -46,6 +46,11 @@ func average(archetype string) *model.SimAgent {
 	return &model.SimAgent{ID: 1, Archetype: archetype, CashBalance: dec(cash[archetype]), RiskTolerance: dec("0.5")}
 }
 
+// decide asks an agent without open orders.
+func decide(a Agent, agent *model.SimAgent, holdings []model.SimAgentHolding, market map[uint64]ListingSnapshot, speed float64) []AgentAction {
+	return a.Decide(View{Agent: agent, Holdings: holdings, Market: market, Speed: speed})
+}
+
 func rng() *rand.Rand { return rand.New(rand.NewSource(1)) }
 
 func wantAll(t *testing.T, actions []AgentAction, direction string) {
@@ -68,7 +73,7 @@ func wantBetween(t *testing.T, what string, v decimal.Decimal, lo, hi string) {
 }
 
 func TestMarketMakerQuotesBothSidesAroundTheLastPrice(t *testing.T) {
-	actions := NewMarketMakerAgent(rng()).Decide(average("market_maker"), holdingsOf(20, 100, 0), marketOf(20, ticks(100, 100, 10)), 1)
+	actions := decide(NewMarketMakerAgent(rng()), average("market_maker"), holdingsOf(20, 100, 0), marketOf(20, ticks(100, 100, 10)), 1)
 	bids, asks := 0, 0
 	for _, a := range actions {
 		if a.OrderType != "limit" {
@@ -90,7 +95,7 @@ func TestMarketMakerQuotesBothSidesAroundTheLastPrice(t *testing.T) {
 func TestMarketMakerWidensItsSpreadWithVolatility(t *testing.T) {
 	spread := func(history []decimal.Decimal) decimal.Decimal {
 		var bid, ask decimal.Decimal
-		for _, a := range NewMarketMakerAgent(rng()).Decide(average("market_maker"), holdingsOf(1, 100, 0), marketOf(1, history), 1) {
+		for _, a := range decide(NewMarketMakerAgent(rng()), average("market_maker"), holdingsOf(1, 100, 0), marketOf(1, history), 1) {
 			if a.OrderType == "limit" && a.Direction == "bid" {
 				bid = a.Price
 			} else if a.OrderType == "limit" {
@@ -111,7 +116,7 @@ func TestMarketMakerQuotesOnlyWhatItCanCover(t *testing.T) {
 	agent.CashBalance, agent.LockedCash = dec("1000500"), dec("1000000") // 500 available, 5 units
 	for seed := range int64(50) {
 		a := NewMarketMakerAgent(rand.New(rand.NewSource(seed)))
-		for _, action := range a.Decide(agent, holdingsOf(1, 100, 97), marketOf(1, ticks(100, 100, 10)), 1) {
+		for _, action := range decide(a, agent, holdingsOf(1, 100, 97), marketOf(1, ticks(100, 100, 10)), 1) {
 			if action.Direction == "ask" && action.Quantity > 3 {
 				t.Fatalf("offers %d units, only 3 are available", action.Quantity)
 			}
@@ -124,7 +129,7 @@ func TestMarketMakerQuotesOnlyWhatItCanCover(t *testing.T) {
 
 func TestDayTraderFollowsShortTermMomentum(t *testing.T) {
 	a := NewDayTraderAgent(rng())
-	up := a.Decide(average("day_trader"), holdingsOf(10, 15, 0), marketOf(200, ticks(95, 100, 10)), 1)
+	up := decide(a, average("day_trader"), holdingsOf(10, 15, 0), marketOf(200, ticks(95, 100, 10)), 1)
 	wantAll(t, up, "bid")
 	for _, action := range up {
 		if action.Quantity < 1 || action.Quantity > 20 {
@@ -132,7 +137,7 @@ func TestDayTraderFollowsShortTermMomentum(t *testing.T) {
 		}
 		wantBetween(t, "bid", action.Price, "99.7", "100.3") // within 0.3% of the price
 	}
-	wantAll(t, a.Decide(average("day_trader"), holdingsOf(10, 15, 0), marketOf(10, ticks(105, 100, 10)), 1), "ask")
+	wantAll(t, decide(a, average("day_trader"), holdingsOf(10, 15, 0), marketOf(10, ticks(105, 100, 10)), 1), "ask")
 }
 
 func TestTradersDoNotSellWhatTheyDoNotHave(t *testing.T) {
@@ -140,7 +145,7 @@ func TestTradersDoNotSellWhatTheyDoNotHave(t *testing.T) {
 	for name, a := range map[string]Agent{
 		"day_trader": NewDayTraderAgent(rng()), "trend_follower": NewTrendFollowerAgent(rng()),
 	} {
-		if got := a.Decide(average(name), holdingsOf(10, 50, 50), falling, 1); len(got) != 0 {
+		if got := decide(a, average(name), holdingsOf(10, 50, 50), falling, 1); len(got) != 0 {
 			t.Errorf("%s sells units that are locked: %+v", name, got)
 		}
 	}
@@ -148,9 +153,9 @@ func TestTradersDoNotSellWhatTheyDoNotHave(t *testing.T) {
 
 func TestTrendFollowerTradesMovingAverageCrossovers(t *testing.T) {
 	a, agent := NewTrendFollowerAgent(rng()), average("trend_follower")
-	wantAll(t, a.Decide(agent, holdingsOf(200, 50, 0), marketOf(200, ticks(90, 100, 30)), 1), "bid")
-	wantAll(t, a.Decide(agent, holdingsOf(200, 50, 0), marketOf(200, ticks(110, 100, 30)), 1), "ask")
-	if got := a.Decide(agent, holdingsOf(200, 50, 0), marketOf(200, ticks(90, 100, 29)), 1); len(got) != 0 {
+	wantAll(t, decide(a, agent, holdingsOf(200, 50, 0), marketOf(200, ticks(90, 100, 30)), 1), "bid")
+	wantAll(t, decide(a, agent, holdingsOf(200, 50, 0), marketOf(200, ticks(110, 100, 30)), 1), "ask")
+	if got := decide(a, agent, holdingsOf(200, 50, 0), marketOf(200, ticks(90, 100, 29)), 1); len(got) != 0 {
 		t.Errorf("acted on 29 ticks, the long average needs 30: %d actions", len(got))
 	}
 }
@@ -159,7 +164,7 @@ func TestTrendFollowerTradesMovingAverageCrossovers(t *testing.T) {
 func TestTrendFollowerActsOnAboutThirtyPercentOfListings(t *testing.T) {
 	market := marketOf(2000, ticks(90, 100, 30))
 	for speed, want := range map[float64]int{1: 600, 2: 1200} {
-		got := len(NewTrendFollowerAgent(rng()).Decide(average("trend_follower"), nil, market, speed))
+		got := len(decide(NewTrendFollowerAgent(rng()), average("trend_follower"), nil, market, speed))
 		if got < want-100 || got > want+100 {
 			t.Errorf("speed %v: acted on %d of 2000 listings, want about %d", speed, got, want)
 		}
@@ -172,7 +177,7 @@ func TestInstitutionalPlacesLargeContrarianBlocks(t *testing.T) {
 	collect := func(history []decimal.Decimal) (out []AgentAction, active int) {
 		a := NewInstitutionalAgent(rng())
 		for range 300 {
-			got := a.Decide(agent, holdingsOf(5, 10000, 0), marketOf(5, history), 1)
+			got := decide(a, agent, holdingsOf(5, 10000, 0), marketOf(5, history), 1)
 			if len(got) > 0 {
 				active++
 			}
@@ -202,7 +207,7 @@ func TestInstitutionalSellsAtMostItsAvailableHolding(t *testing.T) {
 	a := NewInstitutionalAgent(rng())
 	sold := false
 	for range 300 {
-		for _, action := range a.Decide(average("institutional"), holdingsOf(1, 100, 80), marketOf(2, ticks(95, 100, 20)), 1) {
+		for _, action := range decide(a, average("institutional"), holdingsOf(1, 100, 80), marketOf(2, ticks(95, 100, 20)), 1) {
 			sold = true
 			if action.ListingID != 1 || action.Quantity > 20 {
 				t.Fatalf("offers %d units of listing %d; it can sell 20 of listing 1", action.Quantity, action.ListingID)
@@ -238,7 +243,7 @@ func TestSeededAgentsRepeatTheirDecisions(t *testing.T) {
 		run := func() (all [][]AgentAction) {
 			a := build(rng())
 			for range 20 {
-				all = append(all, a.Decide(average(name), holdingsOf(10, 50, 0), market, 1))
+				all = append(all, decide(a, average(name), holdingsOf(10, 50, 0), market, 1))
 			}
 			return all
 		}
@@ -275,7 +280,7 @@ func TestWealthSteersCashTowardsTheAverage(t *testing.T) {
 				agent.CashBalance = agent.CashBalance.Mul(dec(factor))
 				impl := build(rng())
 				for range 2000 {
-					for _, a := range impl.Decide(agent, holdings, market, 1) {
+					for _, a := range decide(impl, agent, holdings, market, 1) {
 						if a.Direction == "bid" {
 							bought += a.Quantity
 						} else {

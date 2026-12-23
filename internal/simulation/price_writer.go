@@ -62,7 +62,7 @@ func (s *SimulationLoop) pricePoints(listings []model.Listing, now time.Time) ([
 		p := influx.PricePoint{ListingID: l.ID, Price: l.Price.InexactFloat64(), Timestamp: now}
 		p.High, p.Low = p.Price, p.Price
 		if a, ok := recent[l.ID]; ok {
-			p.High, p.Low, p.Volume = a.High.InexactFloat64(), a.Low.InexactFloat64(), a.Volume
+			p.High, p.Low, p.Volume = max(p.Price, a.High.InexactFloat64()), min(p.Price, a.Low.InexactFloat64()), a.Volume
 		}
 		points = append(points, p)
 	}

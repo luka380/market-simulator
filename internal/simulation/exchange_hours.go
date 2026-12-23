@@ -8,29 +8,27 @@ import (
 	"github.com/market-simulator/internal/model"
 )
 
-// IsExchangeOpen checks whether the given exchange is currently in its trading
-// session based on its timezone, open_time, and close_time.
-// Weekends (Saturday and Sunday) are always closed.
-func IsExchangeOpen(exchange *model.StockExchange, now time.Time) bool {
+// UntilClose returns how long the current trading session of an exchange still
+// lasts, or zero if the exchange is closed. Sessions follow its time zone and
+// opening hours. There are none on Saturday and Sunday. An exchange whose hours
+// cannot be read is open until midnight UTC.
+func UntilClose(exchange *model.StockExchange, now time.Time) time.Duration {
+	open, closes := parseTimeToMinutes(exchange.OpenTime), parseTimeToMinutes(exchange.CloseTime)
 	loc, err := time.LoadLocation(exchange.TimeZone)
-	if err != nil {
-		return true
+	if err != nil || open < 0 || closes < 0 {
+		return now.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour).Sub(now)
 	}
-	localNow := now.In(loc)
-
-	weekday := localNow.Weekday()
-	if weekday == time.Saturday || weekday == time.Sunday {
-		return false
+	local := now.In(loc)
+	if weekday := local.Weekday(); weekday == time.Saturday || weekday == time.Sunday {
+		return 0
 	}
-
-	openMinutes := parseTimeToMinutes(exchange.OpenTime)
-	closeMinutes := parseTimeToMinutes(exchange.CloseTime)
-	if openMinutes < 0 || closeMinutes < 0 {
-		return true
+	at := func(minutes int) time.Time {
+		return time.Date(local.Year(), local.Month(), local.Day(), 0, minutes, 0, 0, loc)
 	}
-
-	currentMinutes := localNow.Hour()*60 + localNow.Minute()
-	return currentMinutes >= openMinutes && currentMinutes < closeMinutes
+	if local.Before(at(open)) {
+		return 0
+	}
+	return max(at(closes).Sub(local), 0)
 }
 
 // parseTimeToMinutes converts a "HH:MM" string to minutes since midnight.

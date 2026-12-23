@@ -8,12 +8,15 @@ import (
 )
 
 type Listing struct {
-	ID           uint64          `gorm:"primaryKey;autoIncrement" json:"id"`
-	SecurityID   uint64          `gorm:"not null;uniqueIndex:idx_listings_security_unique" json:"security_id"`
-	SecurityType string          `gorm:"type:varchar(10);not null;uniqueIndex:idx_listings_security_unique" json:"security_type"`
-	ExchangeID   uint64          `gorm:"not null;uniqueIndex:idx_listings_security_unique;index" json:"exchange_id"`
-	Exchange     StockExchange   `gorm:"foreignKey:ExchangeID" json:"-"`
-	Price        decimal.Decimal `gorm:"type:numeric(18,8);not null;default:0" json:"price"`
+	ID           uint64        `gorm:"primaryKey;autoIncrement" json:"id"`
+	SecurityID   uint64        `gorm:"not null;uniqueIndex:idx_listings_security_unique" json:"security_id"`
+	SecurityType string        `gorm:"type:varchar(10);not null;uniqueIndex:idx_listings_security_unique" json:"security_type"`
+	ExchangeID   uint64        `gorm:"not null;uniqueIndex:idx_listings_security_unique;index" json:"exchange_id"`
+	Exchange     StockExchange `gorm:"foreignKey:ExchangeID" json:"-"`
+	// Price is the middle between the best bid and the best ask, or the price of
+	// the last trade while one side of the book is empty.
+	Price          decimal.Decimal `gorm:"type:numeric(18,8);not null;default:0" json:"price"`
+	LastTradePrice decimal.Decimal `gorm:"type:numeric(18,8);not null;default:0" json:"last_trade_price"` // zero before the first trade
 	// Open, High, Low and Volume cover the current trading day. Change is the
 	// difference to PreviousClose, the last price of the day before.
 	Open          decimal.Decimal `gorm:"type:numeric(18,8);not null;default:0" json:"open"`

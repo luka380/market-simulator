@@ -4,7 +4,6 @@ import (
 	"math"
 	"math/rand"
 
-	"github.com/market-simulator/internal/model"
 	"github.com/shopspring/decimal"
 )
 
@@ -17,19 +16,44 @@ func NewDayTraderAgent(rng *rand.Rand) *DayTraderAgent {
 	return &DayTraderAgent{rng: rng}
 }
 
-func (a *DayTraderAgent) Decide(agent *model.SimAgent, holdings []model.SimAgentHolding, marketData map[uint64]ListingSnapshot, fastMultiplier float64) []AgentAction {
-	var actions []AgentAction
+// dayTraderInterest: day traders deal mostly in stocks and currencies.
+var dayTraderInterest = interest{"stock": 1, "forex": 1, "futures": 0.4, "option": 0.15}
 
-	// Build a holdings map for quick lookup
-	holdingsMap := make(map[uint64]int64)
-	for _, h := range holdings {
-		holdingsMap[h.ListingID] = h.AvailableQuantity()
+// CloseOut ends all positions of a day trader in listings whose trading day ends
+// soon. It cancels the open orders there and sells everything at market price.
+func (a *DayTraderAgent) CloseOut(view View) []AgentAction {
+	var actions []AgentAction
+	units := view.available()
+	for _, o := range view.Orders {
+		if !view.Market[o.ListingID].Closing {
+			continue
+		}
+		actions = append(actions, AgentAction{ListingID: o.ListingID, Cancel: o.ID})
+		if o.Direction == "ask" {
+			units[o.ListingID] += o.RemainingQuantity
+		}
+	}
+	for _, id := range sortedIDs(units) {
+		if units[id] > 0 && view.Market[id].Closing {
+			actions = append(actions, AgentAction{ListingID: id, Direction: "ask", OrderType: "market", Quantity: units[id]})
+		}
+	}
+	return actions
+}
+
+func (a *DayTraderAgent) Decide(view View) []AgentAction {
+	var actions []AgentAction
+	agent, marketData, fastMultiplier := view.Agent, view.Market, view.Speed
+	holdingsMap := view.available()
+
+	uniquePositions := 0
+	for _, qty := range holdingsMap {
+		if qty > 0 {
+			uniquePositions++
+		}
 	}
 
-	// Count unique positions
-	uniquePositions := len(holdingsMap)
-
-	// If holding too many unique positions (>15), sell some randomly
+	// If holding too many unique positions (>15), sell some
 	if uniquePositions > 15 {
 		count := 0
 		for _, lid := range sortedIDs(holdingsMap) {
@@ -38,7 +62,7 @@ func (a *DayTraderAgent) Decide(agent *model.SimAgent, holdings []model.SimAgent
 				break
 			}
 			snap, ok := marketData[lid]
-			if !ok || qty <= 0 {
+			if !ok || qty <= 0 || snap.Closing {
 				continue
 			}
 			sellPrice := snap.LastPrice.Mul(decimal.NewFromFloat(0.999))
@@ -68,7 +92,7 @@ func (a *DayTraderAgent) Decide(agent *model.SimAgent, holdings []model.SimAgent
 
 	for _, listingID := range sortedIDs(marketData) {
 		snap := marketData[listingID]
-		if a.rng.Float64() >= activity {
+		if a.rng.Float64() >= activity*dayTraderInterest.in(&snap) || snap.Closing {
 			continue
 		}
 

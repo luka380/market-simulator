@@ -1,9 +1,13 @@
 package repository
 
 import (
-	"github.com/market-simulator/internal/model"
+	"time"
+
+	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+
+	"github.com/market-simulator/internal/model"
 )
 
 type ListingFilters struct {
@@ -74,6 +78,34 @@ func (r *ListingRepository) ListPaginated(page, perPage int, filters ListingFilt
 // first.
 func (r *ListingRepository) Save(listing *model.Listing) error {
 	return SaveVersioned(r.db, listing)
+}
+
+// UpdatePrices stores the prices of the given listings. The change and the
+// highest and lowest price of the day follow from them and are set in place too.
+func (r *ListingRepository) UpdatePrices(listings []model.Listing) error {
+	if len(listings) == 0 {
+		return nil
+	}
+	now := time.Now()
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		for i := range listings {
+			l := &listings[i]
+			l.Change, l.LastRefresh = l.Price.Sub(l.PreviousClose), now
+			l.High = decimal.Max(l.High, l.Price)
+			if l.Low.IsZero() || l.Price.LessThan(l.Low) {
+				l.Low = l.Price
+			}
+			// A trade may have set a new high or low since the listing was read.
+			if err := tx.Model(&model.Listing{}).Where("id = ?", l.ID).UpdateColumns(map[string]any{
+				"price": l.Price, "change": gorm.Expr("? - previous_close", l.Price), "last_refresh": now, "version": gorm.Expr("version + 1"),
+				"high": gorm.Expr("CASE WHEN high < ? THEN ? ELSE high END", l.Price, l.Price),
+				"low":  gorm.Expr("CASE WHEN low > ? OR low = 0 THEN ? ELSE low END", l.Price, l.Price),
+			}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (r *ListingRepository) ListBySecurityID(securityID uint64, securityType string) ([]model.Listing, error) {

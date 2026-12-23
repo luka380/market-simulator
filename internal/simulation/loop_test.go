@@ -119,11 +119,16 @@ func TestStaleAgentOrdersAreCancelledAndUnlocked(t *testing.T) {
 		}
 		return e.ID
 	}
-	oldBid, oldAsk := submit("bid", "90", time.Hour), submit("ask", "110", time.Hour)
+	oldBid, oldAsk := submit("bid", "90", 30*time.Minute), submit("ask", "110", 30*time.Minute)
 	fresh := submit("bid", "80", 0)
+	trader := agent
+	agent = testutil.Agent(t, loop.db, "1000", 1, 0)
+	loop.db.Model(&agent).Update("archetype", "institutional")
+	patient, veryOld := submit("bid", "80", 30*time.Minute), submit("bid", "80", 2*time.Hour)
+	agent = trader
 	loop.cleanupStaleAgentOrders(5 * time.Minute)
 
-	for id, want := range map[uint64]string{oldBid: "cancelled", oldAsk: "cancelled", fresh: "active"} {
+	for id, want := range map[uint64]string{oldBid: "cancelled", oldAsk: "cancelled", fresh: "active", patient: "active", veryOld: "cancelled"} {
 		if got := testutil.LoadEntry(t, loop.db, id).Status; got != want {
 			t.Errorf("entry %d = %s, want %s", id, got, want)
 		}

@@ -18,7 +18,7 @@ type OrderBookEntry struct {
 	Quantity          int64            `gorm:"not null" json:"quantity"`
 	RemainingQuantity int64            `gorm:"not null" json:"remaining_quantity"`
 	AllOrNone         bool             `gorm:"not null;default:false" json:"all_or_none"`
-	AgentID           *uint64          `gorm:"index" json:"agent_id"`
+	AgentID           *uint64          `gorm:"index;index:idx_orderbook_agent_active,where:status = 'active'" json:"agent_id"`
 	Agent             *SimAgent        `gorm:"foreignKey:AgentID" json:"-"`
 	BankOrderID       *uint64          `gorm:"index" json:"bank_order_id"`
 	Status            string           `gorm:"type:varchar(10);not null;default:'active';index:idx_orderbook_matching" json:"status"`

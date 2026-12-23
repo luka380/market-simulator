@@ -34,6 +34,24 @@ func (e *Engine) OnOrderCancelled(listener func(model.BankOrder)) {
 	e.onOrderCancelled = listener
 }
 
+// OnPriceChange registers a listener for listings whose price changed without a
+// trade. Call it before trading starts.
+func (e *Engine) OnPriceChange(listener func([]model.Listing)) {
+	e.onPriceChange = listener
+}
+
+// SetPrices stores the new prices of listings whose order book has changed and
+// tells the listener. The figures of the trading day follow the price.
+func (e *Engine) SetPrices(listings []model.Listing) error {
+	if err := e.listingRepo.UpdatePrices(listings); err != nil {
+		return err
+	}
+	if e.onPriceChange != nil && len(listings) > 0 {
+		e.onPriceChange(listings)
+	}
+	return nil
+}
+
 // PublishTrades updates the listing's price and notifies the trade listener.
 // Call it after the trades are committed, while holding the listing's lock.
 func (e *Engine) PublishTrades(trades []model.Trade) {

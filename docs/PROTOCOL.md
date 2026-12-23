@@ -718,7 +718,7 @@ There are three message types on the wire:
 
 | Event                | Delivery           | Description                                                         |
 |----------------------|--------------------|---------------------------------------------------------------------|
-| `price_update`       | Subscription       | Ticker price changed; payload: `{listing_id, ticker, price, high, low, volume, change}` |
+| `price_update`       | Subscription       | The price changed, through a trade or because the best offers did; payload: `{listing_id, ticker, price, high, low, volume, change}` |
 | `trade`              | Subscription       | A trade was executed; payload: `{listing_id, ticker, price, quantity, executed_at}` |
 | `orderbook_update`   | Subscription       | The quantity at one price changed; payload: `{listing_id, ticker, side, price, total_quantity, action}`, see below |
 | `order_fill`         | Automatic (bank)   | One of the bank's orders received a partial or full fill; payload as in the [Order Fill Webhook](#order-fill-webhook) |

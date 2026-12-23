@@ -32,6 +32,7 @@ func NewFeed(db *gorm.DB, manager *WSManager, webhooks *Webhooks) *Feed {
 // Listen registers the feed with the matching engine.
 func (f *Feed) Listen(engine *orderbook.Engine) {
 	engine.OnTrade(f.Publish)
+	engine.OnPriceChange(f.PricesChanged)
 	engine.OnBookChange(f.BookChanged)
 	engine.OnOrderCancelled(func(order model.BankOrder) { f.orderStatus(&order, order.Status, order.FilledQuantity) })
 }
@@ -64,9 +65,28 @@ func (f *Feed) announce(trade model.Trade) {
 		"listing_id": trade.ListingID, "ticker": ticker,
 		"price": trade.Price, "quantity": trade.Quantity, "executed_at": trade.ExecutedAt,
 	}}, ticker)
+	f.priceUpdate(&listing, ticker)
+}
+
+// PricesChanged reports prices that moved because the order books did.
+func (f *Feed) PricesChanged(listings []model.Listing) {
+	if !f.manager.HasSubscribers("price_update") {
+		return
+	}
+	tickers, err := f.listings.Tickers(listings...)
+	if err != nil {
+		log.Printf("WARN: feed: load tickers: %v", err)
+		return
+	}
+	for i := range listings {
+		f.priceUpdate(&listings[i], tickers[listings[i].ID])
+	}
+}
+
+func (f *Feed) priceUpdate(listing *model.Listing, ticker string) {
 	f.manager.BroadcastToExchange(listing.ExchangeID, WSEvent{Event: "price_update", Data: map[string]any{
-		"listing_id": trade.ListingID, "ticker": ticker,
-		"price": trade.Price, "high": listing.High, "low": listing.Low, "volume": listing.Volume, "change": listing.Change,
+		"listing_id": listing.ID, "ticker": ticker,
+		"price": listing.Price, "high": listing.High, "low": listing.Low, "volume": listing.Volume, "change": listing.Change,
 	}}, ticker)
 }
 

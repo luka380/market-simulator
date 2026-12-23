@@ -3,6 +3,7 @@ package orderbook
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -30,6 +31,7 @@ type Engine struct {
 	onTrade          func(model.Trade)
 	onBookChange     func(listingID uint64, changes []BookChange)
 	onOrderCancelled func(model.BankOrder)
+	onPriceChange    func([]model.Listing)
 }
 
 // priceScale is the number of decimals stored for prices (numeric(18,8)).
@@ -292,6 +294,10 @@ func (e *Engine) submitLocked(entry *model.OrderBookEntry) (*model.OrderBookEntr
 		if err != nil {
 			return err
 		}
+		if entry.AgentID != nil {
+			// An agent never trades with itself. That would only fake volume.
+			opposites = slices.DeleteFunc(opposites, func(o model.OrderBookEntry) bool { return o.AgentID != nil && *o.AgentID == *entry.AgentID })
+		}
 		fills, fillable := PlanFills(opposites, entry.RemainingQuantity)
 		if entry.AllOrNone && fillable < entry.RemainingQuantity {
 			fills = nil // cannot fill completely: rests on the book
@@ -379,29 +385,49 @@ func (e *Engine) sellableUnits(tx *gorm.DB, agentID, listingID uint64) (int64, e
 	return holding.AvailableQuantity(), nil
 }
 
-// MarketPrice returns (bestBid + bestAsk) / 2 for a listing. If one side of the
-// book is empty it returns the last trade price instead.
+// MiddlePrice returns the price of a listing: the middle between its best prices
+// or, if one side of the book is empty, the price of its last trade. A listing
+// that was never traded keeps the price it has.
+func MiddlePrice(l *model.Listing, bid, ask decimal.Decimal) decimal.Decimal {
+	switch {
+	case bid.IsPositive() && ask.IsPositive():
+		return bid.Add(ask).DivRound(decimal.NewFromInt(2), priceScale)
+	case l.LastTradePrice.IsPositive():
+		return l.LastTradePrice
+	default:
+		return l.Price
+	}
+}
+
+// MarketPrice returns the MiddlePrice of a listing as the book is now.
 func (e *Engine) MarketPrice(listingID uint64) (decimal.Decimal, error) {
-	bid, err := e.obRepo.BestBid(listingID)
-	if err != nil {
-		return decimal.Zero, err
-	}
-	ask, err := e.obRepo.BestAsk(listingID)
-	if err != nil {
-		return decimal.Zero, err
-	}
-	if bid != nil && ask != nil {
-		return bid.Add(*ask).Div(decimal.NewFromInt(2)), nil
-	}
 	listing, err := e.listingRepo.GetByID(listingID)
 	if err != nil {
 		return decimal.Zero, err
 	}
-	return listing.Price, nil
+	return e.priceOf(listing)
 }
 
-// UpdateListingPrice recalculates and updates a listing's price from the
-// latest trade. Called after trades execute to keep listing data current.
+func (e *Engine) priceOf(listing *model.Listing) (decimal.Decimal, error) {
+	var bid, ask decimal.Decimal
+	best, err := e.obRepo.BestBid(listing.ID)
+	if err != nil {
+		return decimal.Zero, err
+	}
+	if best != nil {
+		bid = *best
+	}
+	if best, err = e.obRepo.BestAsk(listing.ID); err != nil {
+		return decimal.Zero, err
+	}
+	if best != nil {
+		ask = *best
+	}
+	return MiddlePrice(listing, bid, ask), nil
+}
+
+// UpdateListingPrice adds a trade to the figures of the trading day and sets the
+// price that results from the book after it.
 func (e *Engine) UpdateListingPrice(listingID uint64, tradePrice decimal.Decimal, tradeVolume int64) error {
 	// The listing's lock keeps other trades away, but the end of the trading day
 	// changes all listings at once. Losing to it once is possible, not repeatedly.
@@ -417,12 +443,15 @@ func (e *Engine) UpdateListingPrice(listingID uint64, tradePrice decimal.Decimal
 		if listing.Open.IsZero() {
 			listing.Open = tradePrice
 		}
-		listing.High = decimal.Max(listing.High, tradePrice)
-		if listing.Low.IsZero() || tradePrice.LessThan(listing.Low) {
-			listing.Low = tradePrice
+		listing.LastTradePrice = tradePrice
+		if listing.Price, err = e.priceOf(listing); err != nil {
+			return err
 		}
-		listing.Price = tradePrice
-		listing.Change = tradePrice.Sub(listing.PreviousClose)
+		listing.High = decimal.Max(listing.High, tradePrice, listing.Price)
+		if low := decimal.Min(tradePrice, listing.Price); listing.Low.IsZero() || low.LessThan(listing.Low) {
+			listing.Low = low
+		}
+		listing.Change = listing.Price.Sub(listing.PreviousClose)
 		listing.Volume += tradeVolume
 		listing.LastRefresh = time.Now()
 		if err = e.listingRepo.Save(listing); !errors.Is(err, repository.ErrStaleRecord) {

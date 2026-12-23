@@ -3,7 +3,6 @@ package simulation
 import (
 	"math/rand"
 
-	"github.com/market-simulator/internal/model"
 	"github.com/shopspring/decimal"
 )
 
@@ -16,14 +15,14 @@ func NewTrendFollowerAgent(rng *rand.Rand) *TrendFollowerAgent {
 	return &TrendFollowerAgent{rng: rng}
 }
 
-func (a *TrendFollowerAgent) Decide(agent *model.SimAgent, holdings []model.SimAgentHolding, marketData map[uint64]ListingSnapshot, fastMultiplier float64) []AgentAction {
-	var actions []AgentAction
+// trendFollowerInterest: trend followers trade everything, but there are so many
+// options that they would do nothing else.
+var trendFollowerInterest = interest{"stock": 1, "forex": 1, "futures": 1, "option": 0.15}
 
-	// Build holdings map for quick lookup
-	holdingsMap := make(map[uint64]int64)
-	for _, h := range holdings {
-		holdingsMap[h.ListingID] = h.AvailableQuantity()
-	}
+func (a *TrendFollowerAgent) Decide(view View) []AgentAction {
+	var actions []AgentAction
+	agent, marketData, fastMultiplier := view.Agent, view.Market, view.Speed
+	holdingsMap := view.available()
 
 	riskScale := agent.RiskTolerance.InexactFloat64()
 	if riskScale <= 0 {
@@ -33,7 +32,7 @@ func (a *TrendFollowerAgent) Decide(agent *model.SimAgent, holdings []model.SimA
 	for _, listingID := range sortedIDs(marketData) {
 		snap := marketData[listingID]
 		// Act on ~30% of listings, scaled by fast multiplier up to 90%
-		if a.rng.Float64() >= min(0.3*fastMultiplier, 0.9) {
+		if a.rng.Float64() >= min(0.3*fastMultiplier, 0.9)*trendFollowerInterest.in(&snap) {
 			continue
 		}
 

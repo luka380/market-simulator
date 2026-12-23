@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"math/rand"
+	"slices"
 	"strconv"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/market-simulator/internal/contracts"
 	"github.com/market-simulator/internal/model"
 	"github.com/market-simulator/internal/orderbook"
+	"github.com/market-simulator/internal/pricing"
 	"github.com/market-simulator/internal/repository"
 )
 
@@ -32,9 +34,17 @@ type SimulationLoop struct {
 	tickInterval time.Duration
 	orderTTL     time.Duration // agent orders older than this are cancelled
 	expirer      *contracts.Expirer
+	repricer     *contracts.Repricer
+	fairValues   *pricing.FairValues
+	securities   pricing.Securities
 	rng          *rand.Rand
 	priceTicks   map[uint64][]decimal.Decimal // listingID → last N prices
 	now          func() time.Time             // the market's own time
+
+	lastTick          time.Time
+	marketTimePerTick time.Duration
+	trades            int    // in the current tick
+	repostedUntil     uint64 // market makers have seen the trades up to this ID
 
 	// Trades up to lastTradeID are already part of the price history.
 	lastTradeID         uint64
@@ -70,6 +80,8 @@ func NewSimulationLoop(
 		tickInterval: tickInterval,
 		orderTTL:     orderTTL,
 		expirer:      expirer,
+		repricer:     contracts.NewRepricer(db),
+		fairValues:   pricing.NewFairValues(rng),
 		rng:          rng,
 		now:          now,
 		priceTicks:   make(map[uint64][]decimal.Decimal),
@@ -77,6 +89,10 @@ func NewSimulationLoop(
 }
 
 func (s *SimulationLoop) Start(ctx context.Context) {
+	// Quotes that were filled before a restart have had their time to be renewed.
+	if err := s.db.Model(&model.Trade{}).Select("COALESCE(MAX(id), 0)").Scan(&s.repostedUntil).Error; err != nil {
+		log.Printf("WARN: simulation: load last trade: %v", err)
+	}
 	ticker := time.NewTicker(s.tickInterval)
 	defer ticker.Stop()
 	log.Printf("simulation loop started (interval=%s)", s.tickInterval)
@@ -109,6 +125,10 @@ func (s *SimulationLoop) configuredInterval() time.Duration {
 
 func (s *SimulationLoop) tick(_ context.Context) {
 	started, now := time.Now(), s.now()
+	if !s.lastTick.IsZero() {
+		s.marketTimePerTick = now.Sub(s.lastTick)
+	}
+	s.lastTick = now
 	if err := s.keepTime(now); err != nil {
 		log.Printf("WARN: sim tick: trading day: %v", err)
 	}
@@ -120,170 +140,242 @@ func (s *SimulationLoop) tick(_ context.Context) {
 		delete(s.priceTicks, listingID)
 	}
 
-	// 1. Load all agents and group by archetype
-	allAgents, err := s.agentRepo.ListAll()
+	agents, err := s.agentRepo.ListAll()
 	if err != nil {
 		log.Printf("WARN: sim tick: load agents: %v", err)
 		return
 	}
-
-	// 2. Load all listings
-	listings, err := s.listingRepo.ListAll()
+	m, err := s.observe(now)
 	if err != nil {
-		log.Printf("WARN: sim tick: load listings: %v", err)
+		log.Printf("WARN: sim tick: %v", err)
 		return
 	}
 
-	// Read exchange hours setting
-	hoursOverride := true // default: 24/7 mode (no hours enforcement)
-	if val, err := s.settingRepo.Get("exchange_hours_enabled"); err == nil && val == "true" {
-		hoursOverride = false // hours enforcement is ON
-	}
-
-	// Load all exchanges into a map
-	allExchanges, _ := s.exchangeRepo.ListAll()
-	exchangeMap := make(map[uint64]*model.StockExchange)
-	for i := range allExchanges {
-		exchangeMap[allExchanges[i].ID] = &allExchanges[i]
-	}
-
-	// Determine which listings are open for agent trading
-	openListings := make(map[uint64]bool)
-	for _, listing := range listings {
-		if hoursOverride {
-			openListings[listing.ID] = true
-			continue
-		}
-		if listing.SecurityType == "forex" {
-			weekday := now.UTC().Weekday()
-			openListings[listing.ID] = weekday != time.Saturday && weekday != time.Sunday
-			continue
-		}
-		exch, ok := exchangeMap[listing.ExchangeID]
-		if !ok {
-			openListings[listing.ID] = true
-			continue
-		}
-		openListings[listing.ID] = IsExchangeOpen(exch, now)
-	}
-
-	// 3. Build market data snapshots
-	bestPrices, err := s.obRepo.BestPrices()
-	if err != nil {
-		log.Printf("WARN: sim tick: load best prices: %v", err)
-		return
-	}
-	marketData := make(map[uint64]ListingSnapshot, len(listings))
-	for _, listing := range listings {
-		// Bootstrap price ticks from listing price if empty
-		ticks := s.priceTicks[listing.ID]
-		if len(ticks) == 0 && !listing.Price.IsZero() {
-			// Seed with 10 copies of the current price so agents can start analyzing immediately
-			for j := 0; j < 10; j++ {
-				ticks = append(ticks, listing.Price)
-			}
-			s.priceTicks[listing.ID] = ticks
-		}
-
-		marketData[listing.ID] = ListingSnapshot{
-			ListingID:  listing.ID,
-			BestBid:    bestPrices[listing.ID].Bid,
-			BestAsk:    bestPrices[listing.ID].Ask,
-			LastPrice:  listing.Price,
-			Volume:     listing.Volume,
-			PriceTicks: ticks,
-		}
-	}
-
-	// Read fast mode multiplier
-	fastMultiplier := 1.0
+	speed := 1.0
 	if val, err := s.settingRepo.Get("fast_mode_multiplier"); err == nil {
 		if parsed, err := strconv.ParseFloat(val, 64); err == nil && parsed >= 0.1 && parsed <= 10.0 {
-			fastMultiplier = parsed
+			speed = parsed
 		}
 	}
-
-	// 4. Select ~20% of agents randomly for this tick, scaled by fast multiplier
-	selectedCount := int(float64(len(allAgents)) * 0.2 * fastMultiplier)
-	if selectedCount > len(allAgents) {
-		selectedCount = len(allAgents)
+	// About a fifth of the agents act in each tick, more in fast mode.
+	selected := min(max(int(float64(len(agents))*0.2*speed), 1), len(agents))
+	for _, i := range s.rng.Perm(len(agents))[:selected] {
+		s.act(&agents[i], m, speed)
 	}
-	if selectedCount < 1 {
-		selectedCount = 1
+	s.closeDayTraders(agents, m, speed)
+	s.repostQuotes(m, speed)
+
+	s.refreshPrices(m)
+	s.triggerStops()
+	s.recordPrices(now)
+	if changed, err := s.repricer.Reprice(now, stockPrices(m.listings)); err != nil {
+		log.Printf("WARN: sim tick: options: %v", err)
+	} else if changed {
+		s.securities.Options = nil // load the new values in the next tick
 	}
-	perm := s.rng.Perm(len(allAgents))
 
-	totalTrades := 0
+	log.Printf("tick: %d agents, %d trades, %d ms", selected, s.trades, time.Since(started).Milliseconds())
+	s.trades = 0
+	s.cleanupStaleAgentOrders(s.orderTTL)
+}
 
-	for i := 0; i < selectedCount && i < len(perm); i++ {
-		agent := allAgents[perm[i]]
+// view returns what an agent sees of the market. It loads the agent's current
+// balance, because trades with others change it during a tick.
+func (s *SimulationLoop) view(agentID uint64, m *market, speed float64) (View, error) {
+	agent, err := s.agentRepo.GetByID(agentID)
+	if err != nil {
+		return View{}, err
+	}
+	holdings, err := s.agentRepo.ListHoldings(agentID)
+	if err != nil {
+		return View{}, err
+	}
+	orders, err := s.obRepo.ActiveByAgent(agentID)
+	if err != nil {
+		return View{}, err
+	}
+	return View{Agent: agent, Holdings: holdings, Orders: orders, Market: m.snapshots, Speed: speed}, nil
+}
 
-		agentImpl, ok := s.agents[agent.Archetype]
-		if !ok {
+// act lets one agent look at the market and place its orders.
+func (s *SimulationLoop) act(agent *model.SimAgent, m *market, speed float64) {
+	impl, ok := s.agents[agent.Archetype]
+	if !ok {
+		return
+	}
+	view, err := s.view(agent.ID, m, speed)
+	if err != nil {
+		log.Printf("WARN: sim tick: agent %d: %v", agent.ID, err)
+		return
+	}
+	s.execute(agent.ID, impl.Decide(view), m)
+}
+
+// execute carries out what an agent decided, as far as the exchanges are open.
+func (s *SimulationLoop) execute(agentID uint64, actions []AgentAction, m *market) {
+	for _, action := range actions {
+		if _, open := m.snapshots[action.ListingID]; !open {
 			continue
 		}
-
-		// Load agent holdings
-		holdings, _ := s.agentRepo.ListHoldings(agent.ID)
-
-		// Get agent decisions
-		actions := agentImpl.Decide(&agent, holdings, marketData, fastMultiplier)
-
-		// Execute each action
-		for _, action := range actions {
-			// Skip if the listing's exchange is closed
-			if !openListings[action.ListingID] {
-				continue
+		if action.Cancel != 0 {
+			if _, err := s.engine.CancelStaleAgentOrder(action.ListingID, action.Cancel); err != nil {
+				log.Printf("WARN: cancel order %d: %v", action.Cancel, err)
 			}
-
-			direction := action.Direction // already "bid" or "ask"
-
-			entry := &model.OrderBookEntry{
-				ListingID:         action.ListingID,
-				Direction:         direction,
-				OrderType:         action.OrderType,
-				Quantity:          action.Quantity,
-				RemainingQuantity: action.Quantity,
-				AgentID:           &agent.ID,
-				Status:            "active",
-			}
-			if action.OrderType == "limit" {
-				price := action.Price
-				entry.Price = &price
-			}
-
-			_, trades, err := s.engine.SubmitOrder(entry)
-			if err != nil {
-				continue
-			}
-
-			totalTrades += len(trades)
+			continue
+		}
+		entry := &model.OrderBookEntry{
+			ListingID:         action.ListingID,
+			Direction:         action.Direction,
+			OrderType:         action.OrderType,
+			Quantity:          action.Quantity,
+			RemainingQuantity: action.Quantity,
+			AgentID:           &agentID,
+			Status:            "active",
+		}
+		if action.OrderType == "limit" {
+			price := action.Price
+			entry.Price = &price
+		}
+		// Agents decide without knowing what each of their orders will use up, so
+		// some of them are refused. That is part of the simulation.
+		if _, trades, err := s.engine.SubmitOrder(entry); err == nil {
+			s.trades += len(trades)
 		}
 	}
+}
 
-	// 5. Update price ticks and write the price history
-	s.recordPrices()
+// closeDayTraders lets all day traders sell what they hold in the listings whose
+// trading day ends soon.
+func (s *SimulationLoop) closeDayTraders(agents []model.SimAgent, m *market, speed float64) {
+	trader, ok := s.agents["day_trader"].(*DayTraderAgent)
+	closing := false
+	for _, snapshot := range m.snapshots {
+		closing = closing || snapshot.Closing
+	}
+	if !ok || !closing {
+		return
+	}
+	for _, agent := range agents {
+		if agent.Archetype != "day_trader" {
+			continue
+		}
+		view, err := s.view(agent.ID, m, speed)
+		if err != nil {
+			log.Printf("WARN: sim tick: agent %d: %v", agent.ID, err)
+			continue
+		}
+		s.execute(agent.ID, trader.CloseOut(view), m)
+	}
+}
 
-	// 6. Trigger stop orders
+// repostQuotes lets the market makers whose orders were filled since the last
+// tick, by agents or by clients, put new ones into the book.
+func (s *SimulationLoop) repostQuotes(m *market, speed float64) {
+	var lastID uint64
+	if err := s.db.Model(&model.Trade{}).Select("COALESCE(MAX(id), 0)").Scan(&lastID).Error; err != nil {
+		log.Printf("WARN: repost quotes: %v", err)
+		return
+	}
+	from := s.repostedUntil
+	s.repostedUntil = lastID
+	if lastID == from {
+		return
+	}
+	var filled []struct{ AgentID, ListingID uint64 }
+	if err := s.db.Table("trades").Select("DISTINCT order_book_entries.agent_id, trades.listing_id").
+		Joins("JOIN order_book_entries ON order_book_entries.id IN (trades.buy_entry_id, trades.sell_entry_id)").
+		Joins("JOIN sim_agents ON sim_agents.id = order_book_entries.agent_id").
+		Where("trades.id > ? AND trades.id <= ? AND sim_agents.archetype = 'market_maker'", from, lastID).
+		Find(&filled).Error; err != nil {
+		log.Printf("WARN: repost quotes: %v", err)
+		return
+	}
+	listings := make(map[uint64]map[uint64]bool)
+	for _, f := range filled {
+		if listings[f.AgentID] == nil {
+			listings[f.AgentID] = make(map[uint64]bool)
+		}
+		listings[f.AgentID][f.ListingID] = true
+	}
+	maker := s.agents["market_maker"]
+	for _, id := range sortedIDs(listings) {
+		view, err := s.view(id, m, speed)
+		if err != nil {
+			log.Printf("WARN: repost quotes: agent %d: %v", id, err)
+			continue
+		}
+		view.Repost = true
+		view.Holdings = slices.DeleteFunc(view.Holdings, func(h model.SimAgentHolding) bool { return !listings[id][h.ListingID] })
+		s.execute(id, maker.Decide(view), m)
+	}
+}
+
+// refreshPrices sets the price of every listing whose book has changed. An
+// option that nobody quotes and that was never traded costs what it is worth.
+func (s *SimulationLoop) refreshPrices(m *market) {
+	listings, err := s.listingRepo.ListAll()
+	if err != nil {
+		log.Printf("WARN: refresh prices: load listings: %v", err)
+		return
+	}
+	best, err := s.obRepo.BestPrices()
+	if err != nil {
+		log.Printf("WARN: refresh prices: load best prices: %v", err)
+		return
+	}
+	var changed []model.Listing
+	for i := range listings {
+		l := &listings[i]
+		quotes := best[l.ID]
+		price := orderbook.MiddlePrice(l, quotes.Bid, quotes.Ask)
+		if l.SecurityType == "option" && l.LastTradePrice.IsZero() && (quotes.Bid.IsZero() || quotes.Ask.IsZero()) {
+			if premium := s.securities.Options[l.SecurityID].Premium; premium.IsPositive() {
+				price = premium
+			}
+		}
+		if !price.Equal(l.Price) {
+			l.Price = price
+			changed = append(changed, *l)
+		}
+	}
+	if err := s.engine.SetPrices(changed); err != nil {
+		log.Printf("WARN: refresh prices: %v", err)
+	}
+	m.listings = listings
+}
+
+func stockPrices(listings []model.Listing) map[uint64]float64 {
+	sums, counts := make(map[uint64]float64), make(map[uint64]float64)
+	for _, l := range listings {
+		if l.SecurityType == "stock" {
+			sums[l.SecurityID] += l.Price.InexactFloat64()
+			counts[l.SecurityID]++
+		}
+	}
+	for id := range sums {
+		sums[id] /= counts[id]
+	}
+	return sums
+}
+
+func (s *SimulationLoop) triggerStops() {
 	withStops, err := s.obRepo.ListingsWithStops()
 	if err != nil {
 		log.Printf("WARN: sim tick: load stop orders: %v", err)
+		return
 	}
 	for _, listingID := range withStops {
-		if _, err := s.engine.CheckAndTriggerStops(listingID); err != nil {
+		trades, err := s.engine.CheckAndTriggerStops(listingID)
+		if err != nil {
 			log.Printf("WARN: sim tick: stop orders of listing %d: %v", listingID, err)
 		}
+		s.trades += len(trades)
 	}
-
-	log.Printf("tick: %d agents, %d trades, %d ms", selectedCount, totalTrades, time.Since(started).Milliseconds())
-
-	// Cleanup stale agent orders
-	s.cleanupStaleAgentOrders(s.orderTTL)
 }
 
 // recordPrices adds the current price of every listing to the ticks the agents
 // analyse and to the price history.
-func (s *SimulationLoop) recordPrices() {
+func (s *SimulationLoop) recordPrices(now time.Time) {
 	listings, err := s.listingRepo.ListAll()
 	if err != nil {
 		log.Printf("WARN: record prices: load listings: %v", err)
@@ -296,7 +388,7 @@ func (s *SimulationLoop) recordPrices() {
 		}
 		s.priceTicks[listing.ID] = ticks
 	}
-	points, err := s.pricePoints(listings, s.now())
+	points, err := s.pricePoints(listings, now)
 	if err != nil {
 		log.Printf("WARN: record prices: %v", err)
 		return
@@ -304,11 +396,18 @@ func (s *SimulationLoop) recordPrices() {
 	s.priceWriter.Write(points)
 }
 
+// patience is how much longer institutions wait for their orders to be filled.
+// They place them further away from the market than others.
+const patience = 12
+
 // cleanupStaleAgentOrders cancels agent orders older than ttl and unlocks their reserved funds.
 func (s *SimulationLoop) cleanupStaleAgentOrders(ttl time.Duration) {
 	var stale []model.OrderBookEntry
+	now := time.Now()
+	patient := s.db.Model(&model.SimAgent{}).Select("id").Where("archetype = 'institutional'")
 	if err := s.db.Select("id", "listing_id").
-		Where("agent_id IS NOT NULL AND status = 'active' AND created_at < ?", time.Now().Add(-ttl)).
+		Where("agent_id IS NOT NULL AND status = 'active' AND created_at < ?", now.Add(-ttl)).
+		Where("created_at < ? OR agent_id NOT IN (?)", now.Add(-patience*ttl), patient).
 		Find(&stale).Error; err != nil {
 		log.Printf("WARN: cleanup: load stale orders: %v", err)
 		return

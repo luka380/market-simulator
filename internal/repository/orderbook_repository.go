@@ -129,6 +129,13 @@ func (r *OrderBookRepository) BestPrices() (map[uint64]BestPrice, error) {
 	return best, nil
 }
 
+// ActiveByAgent returns an agent's resting orders, oldest first.
+func (r *OrderBookRepository) ActiveByAgent(agentID uint64) ([]model.OrderBookEntry, error) {
+	var entries []model.OrderBookEntry
+	err := r.db.Where("agent_id = ? AND status = 'active'", agentID).Order("id").Find(&entries).Error
+	return entries, err
+}
+
 // ListingsWithStops returns the listings that have stop orders waiting.
 func (r *OrderBookRepository) ListingsWithStops() ([]uint64, error) {
 	var ids []uint64

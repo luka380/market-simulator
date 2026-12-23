@@ -3,7 +3,6 @@ package simulation
 import (
 	"math/rand"
 
-	"github.com/market-simulator/internal/model"
 	"github.com/shopspring/decimal"
 )
 
@@ -17,7 +16,11 @@ func NewInstitutionalAgent(rng *rand.Rand) *InstitutionalAgent {
 	return &InstitutionalAgent{rng: rng}
 }
 
-func (a *InstitutionalAgent) Decide(agent *model.SimAgent, holdings []model.SimAgentHolding, marketData map[uint64]ListingSnapshot, fastMultiplier float64) []AgentAction {
+// institutionalInterest: institutions prefer stocks and futures.
+var institutionalInterest = interest{"stock": 1, "futures": 1, "forex": 0.4, "option": 0.05}
+
+func (a *InstitutionalAgent) Decide(view View) []AgentAction {
+	agent, marketData, fastMultiplier := view.Agent, view.Market, view.Speed
 	a.tickCount++
 	var actions []AgentAction
 
@@ -31,10 +34,7 @@ func (a *InstitutionalAgent) Decide(agent *model.SimAgent, holdings []model.SimA
 		return actions
 	}
 
-	available := make(map[uint64]int64, len(holdings))
-	for _, h := range holdings {
-		available[h.ListingID] = h.AvailableQuantity()
-	}
+	available := view.available()
 
 	riskScale := agent.RiskTolerance.InexactFloat64()
 	if riskScale <= 0 {
@@ -52,11 +52,19 @@ func (a *InstitutionalAgent) Decide(agent *model.SimAgent, holdings []model.SimA
 	if numListings > len(listingIDs) {
 		numListings = len(listingIDs)
 	}
-	// Shuffle and take first numListings
+	// Take the first ones that the institution cares for, in random order.
 	a.rng.Shuffle(len(listingIDs), func(i, j int) {
 		listingIDs[i], listingIDs[j] = listingIDs[j], listingIDs[i]
 	})
-	selected := listingIDs[:numListings]
+	var selected []uint64
+	for _, id := range listingIDs {
+		if len(selected) == numListings {
+			break
+		}
+		if snap := marketData[id]; a.rng.Float64() < institutionalInterest.in(&snap) {
+			selected = append(selected, id)
+		}
+	}
 
 	for _, listingID := range selected {
 		snap := marketData[listingID]
@@ -79,8 +87,13 @@ func (a *InstitutionalAgent) Decide(agent *model.SimAgent, holdings []model.SimA
 				// Trending down → value buy
 				direction = "bid"
 			} else {
-				// Flat → random
-				if a.rng.Intn(2) == 0 {
+				// Flat → towards the fair value, or random without one
+				if fair := snap.FairValue; fair.IsPositive() && !fair.Equal(last) {
+					direction = "bid"
+					if fair.LessThan(last) {
+						direction = "ask"
+					}
+				} else if a.rng.Intn(2) == 0 {
 					direction = "bid"
 				} else {
 					direction = "ask"

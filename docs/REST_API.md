@@ -373,6 +373,7 @@ Returns all exchange listings for a given stock.
       "security_type": "stock",
       "exchange_id": 1,
       "price": "175.50",
+      "last_trade_price": "175.55",
       "open": "174.50",
       "high": "178.00",
       "low": "174.25",
@@ -388,7 +389,9 @@ Returns all exchange listings for a given stock.
 }
 ```
 
-`open`, `high`, `low` and `volume` belong to the current trading day, and `change` is the difference between `price` and `previous_close`, the last price of the day before. A trading day ends at midnight UTC of the [market clock](../README.md#market-time). `last_refresh` is the real time of the last trade.
+`open`, `high`, `low` and `volume` belong to the current trading day, and `change` is the difference between `price` and `previous_close`, the last price of the day before. A trading day ends at midnight UTC of the [market clock](../README.md#market-time). `last_refresh` is the real time of the last change.
+
+`price` is the middle between the best bid and the best ask. While one side of the order book is empty it is `last_trade_price`, which is `0` before the first trade. The price is updated after every trade and at the end of every tick.
 
 ---
 

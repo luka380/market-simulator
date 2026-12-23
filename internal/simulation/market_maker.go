@@ -8,8 +8,8 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-// MarketMakerAgent posts two-sided limit orders (bid + ask) around the last
-// traded price for every listing the agent holds a position in.
+// MarketMakerAgent keeps a bid and an ask in the book of every listing it holds.
+// It uses only limit orders.
 type MarketMakerAgent struct {
 	rng *rand.Rand
 }
@@ -19,159 +19,149 @@ func NewMarketMakerAgent(rng *rand.Rand) *MarketMakerAgent {
 	return &MarketMakerAgent{rng: rng}
 }
 
+const (
+	// reversion is how much of the distance to the fair value a market maker moves
+	// its prices with each new quote.
+	reversion = 0.2
+	// noise is how far, as a part of the price, a market maker's opinion can differ
+	// from that. It makes the price a random walk around the fair value.
+	noise = 0.0005
+	// tolerance is how far, as a part of half the spread, an order may be from the
+	// wanted price before it is replaced.
+	tolerance = 0.2
+)
+
 // Decide implements the Agent interface for the market-maker archetype.
-func (a *MarketMakerAgent) Decide(
-	agent *model.SimAgent,
-	holdings []model.SimAgentHolding,
-	marketData map[uint64]ListingSnapshot,
-	fastMultiplier float64,
-) []AgentAction {
+func (a *MarketMakerAgent) Decide(view View) []AgentAction {
 	var actions []AgentAction
-
-	for _, h := range holdings {
-		snap, ok := marketData[h.ListingID]
-		if !ok {
-			continue
-		}
-
-		if snap.LastPrice.IsZero() || snap.LastPrice.IsNegative() {
-			continue
-		}
-
-		// Calculate spread as a fraction of the last price, widened by volatility.
-		vol := stddev(snap.PriceTicks)
-		baseSpread := snap.LastPrice.Mul(decimal.NewFromFloat(0.003 * fastMultiplier)) // 0.3 % base, scaled
-		if !snap.LastPrice.IsZero() {
-			volAdj := decimal.NewFromFloat(1).Add(vol.Div(snap.LastPrice))
-			baseSpread = baseSpread.Mul(volAdj)
-		}
-
-		// Clamp base spread between 0.1 % and 0.5 % of last price.
-		minSpread := snap.LastPrice.Mul(decimal.NewFromFloat(0.001))
-		maxSpread := snap.LastPrice.Mul(decimal.NewFromFloat(0.005 * fastMultiplier))
-		if baseSpread.LessThan(minSpread) {
-			baseSpread = minSpread
-		}
-		if baseSpread.GreaterThan(maxSpread) {
-			baseSpread = maxSpread
-		}
-
-		half := baseSpread.Div(decimal.NewFromInt(2))
-		bidPrice := snap.LastPrice.Sub(half)
-		askPrice := snap.LastPrice.Add(half)
-
-		// Quantity scaled by risk tolerance and fast multiplier
-		rt, _ := agent.RiskTolerance.Float64()
-		qty := int64(float64(10+int(rt*40)) * fastMultiplier)
-		if qty <= 0 {
-			qty = 1
-		}
-
-		// Basic cash check for the bid side.
-		bidCost := bidPrice.Mul(decimal.NewFromInt(qty))
-		if agent.AvailableCash().LessThan(bidCost) {
-			// Reduce quantity to what cash allows, at minimum 1.
-			if bidPrice.IsPositive() {
-				maxQty := agent.AvailableCash().Div(bidPrice).IntPart()
-				if maxQty <= 0 {
-					continue // cannot afford even one unit
-				}
-				qty = maxQty
-			} else {
-				continue
-			}
-		}
-
-		// Check available holdings for the ask side.
-		var availableQty int64
-		for _, holding := range holdings {
-			if holding.ListingID == h.ListingID {
-				availableQty = holding.AvailableQuantity()
-				break
-			}
-		}
-		askQty := qty
-		if askQty > availableQty {
-			askQty = availableQty
-		}
-		if askQty <= 0 {
-			// Only post the bid
-			actions = append(actions, AgentAction{ListingID: h.ListingID, Direction: "bid", OrderType: "limit", Price: bidPrice, Quantity: qty})
-			continue
-		}
-
-		// Wealth bias: agents with much cash buy more, those with little sell more
-		bias := WealthBias(agent)
-
-		// 15% chance: place a market order to cross the spread and create a trade
-		if a.rng.Intn(100) < 15 {
-			crossQty := int64(1 + a.rng.Intn(5))
-			sellChance := 50 - int(bias*40) // 50% base, +/-40% based on wealth
-			if a.rng.Intn(100) < sellChance && availableQty > 0 {
-				// Market sell
-				if crossQty > availableQty {
-					crossQty = availableQty
-				}
-				actions = append(actions, AgentAction{
-					ListingID: h.ListingID,
-					Direction: "ask",
-					OrderType: "market",
-					Quantity:  crossQty,
-				})
-			} else {
-				// Market buy
-				actions = append(actions, AgentAction{
-					ListingID: h.ListingID,
-					Direction: "bid",
-					OrderType: "market",
-					Quantity:  crossQty,
-				})
-			}
-		}
-
-		// Adjust bid/ask quantities based on wealth bias
-		bidQtyAdj := qty
-		askQtyAdj := askQty
-		if bias > 0 {
-			// Wealthy: increase bid quantity, decrease ask quantity
-			bidQtyAdj = int64(float64(qty) * (1.0 + bias))
-			askQtyAdj = int64(float64(askQty) * (1.0 - bias*0.5))
-		} else if bias < 0 {
-			// Poor: decrease bid quantity, increase ask quantity
-			bidQtyAdj = int64(float64(qty) * (1.0 + bias*0.5))
-			askQtyAdj = int64(float64(askQty) * (1.0 - bias))
-		}
-		if bidPrice.IsPositive() {
-			bidQtyAdj = min(bidQtyAdj, agent.AvailableCash().Div(bidPrice).IntPart())
-		}
-		if bidQtyAdj < 1 {
-			bidQtyAdj = 1
-		}
-		if askQtyAdj < 1 {
-			askQtyAdj = 1
-		}
-		if askQtyAdj > availableQty {
-			askQtyAdj = availableQty
-		}
-
-		actions = append(actions, AgentAction{
-			ListingID: h.ListingID,
-			Direction: "bid",
-			OrderType: "limit",
-			Price:     bidPrice,
-			Quantity:  bidQtyAdj,
-		})
-
-		actions = append(actions, AgentAction{
-			ListingID: h.ListingID,
-			Direction: "ask",
-			OrderType: "limit",
-			Price:     askPrice,
-			Quantity:  askQtyAdj,
-		})
+	quotes := make(map[uint64][]model.OrderBookEntry)
+	for _, o := range view.Orders {
+		quotes[o.ListingID] = append(quotes[o.ListingID], o)
 	}
+	cash := view.Agent.AvailableCash()
+	bias := WealthBias(view.Agent) // much cash: buy more, little cash: sell more
 
+	for _, h := range view.Holdings {
+		snap, ok := view.Market[h.ListingID]
+		if !ok || !snap.LastPrice.IsPositive() {
+			continue
+		}
+		middle := snap.LastPrice
+		if snap.FairValue.IsPositive() {
+			middle = middle.Add(snap.FairValue.Sub(middle).Mul(decimal.NewFromFloat(reversion)))
+		}
+		middle = middle.Mul(decimal.NewFromFloat(1 + (a.rng.Float64()*2-1)*noise*view.Speed))
+		half := quoteSpread(&snap, middle, view.Speed).Div(decimal.NewFromInt(2))
+
+		// Quantity scaled by risk tolerance, speed and wealth.
+		size := float64(10+int(view.Agent.RiskTolerance.InexactFloat64()*40)) * view.Speed
+		bidSize, askSize := size, size
+		if bias > 0 {
+			bidSize, askSize = size*(1+bias), size*(1-bias*0.5)
+		} else {
+			bidSize, askSize = size*(1+bias*0.5), size*(1-bias)
+		}
+
+		bid := quote{side: "bid", price: middle.Sub(half), size: max(int64(bidSize), 1)}
+		ask := quote{side: "ask", price: middle.Add(half), size: max(int64(askSize), 1)}
+		cancelledBids := bid.renew(quotes[h.ListingID], half, &actions)
+		cancelledAsks := ask.renew(quotes[h.ListingID], half, &actions)
+		units := h.AvailableQuantity()
+		for _, o := range cancelledBids {
+			cash = cash.Add(o.Price.Mul(decimal.NewFromInt(o.RemainingQuantity)))
+		}
+		for _, o := range cancelledAsks {
+			units += o.RemainingQuantity
+		}
+
+		if !view.Repost && a.rng.Intn(100) < 15 {
+			cash, units = a.cross(&snap, bias, cash, units, &actions)
+		}
+		if !bid.kept && bid.price.IsPositive() {
+			if qty := min(bid.size, cash.Div(bid.price).IntPart()); qty > 0 {
+				cash = cash.Sub(bid.price.Mul(decimal.NewFromInt(qty)))
+				actions = append(actions, AgentAction{ListingID: h.ListingID, Direction: "bid", OrderType: "limit", Price: bid.price, Quantity: qty})
+			}
+		}
+		if !ask.kept {
+			if qty := min(ask.size, units); qty > 0 {
+				actions = append(actions, AgentAction{ListingID: h.ListingID, Direction: "ask", OrderType: "limit", Price: ask.price, Quantity: qty})
+			}
+		}
+	}
 	return actions
+}
+
+// quoteSpread returns the distance between a market maker's prices: 0.3 % of the
+// price, more when it swings, but between 0.1 % and 0.5 %. All of it is scaled by
+// the speed of the market. Currency pairs that are traded a lot have a smaller
+// spread, those that are hardly traded a larger one.
+func quoteSpread(snap *ListingSnapshot, price decimal.Decimal, speed float64) decimal.Decimal {
+	share := 0.003 * speed * (1 + stddev(snap.PriceTicks).Div(price).InexactFloat64())
+	share = min(max(share, 0.001), 0.005*speed)
+	switch snap.Liquidity {
+	case "high":
+		share *= 0.5
+	case "low":
+		share *= 2
+	}
+	return price.Mul(decimal.NewFromFloat(share))
+}
+
+// quote is the order that a market maker wants to have on one side.
+type quote struct {
+	side  string
+	price decimal.Decimal
+	size  int64
+	kept  bool // an order that is good enough exists
+}
+
+// renew keeps one existing order that is near the wanted price and not mostly
+// filled. It cancels all others on this side and returns them.
+func (q *quote) renew(own []model.OrderBookEntry, half decimal.Decimal, actions *[]AgentAction) []model.OrderBookEntry {
+	var cancelled []model.OrderBookEntry
+	for _, o := range own {
+		if o.Direction != q.side || o.Price == nil {
+			continue
+		}
+		near := o.Price.Sub(q.price).Abs().LessThanOrEqual(half.Mul(decimal.NewFromFloat(tolerance)))
+		if near && !q.kept && o.RemainingQuantity*2 >= o.Quantity {
+			q.kept, q.price = true, *o.Price
+			continue
+		}
+		*actions = append(*actions, AgentAction{ListingID: o.ListingID, Cancel: o.ID})
+		cancelled = append(cancelled, o)
+	}
+	return cancelled
+}
+
+// cross takes a few units from the other side of the book, which keeps trades
+// going in a quiet market. The limit is the best price there, so the order
+// trades at once or rests at that price.
+func (a *MarketMakerAgent) cross(snap *ListingSnapshot, bias float64, cash decimal.Decimal, units int64, actions *[]AgentAction) (decimal.Decimal, int64) {
+	qty := int64(1 + a.rng.Intn(5))
+	sellChance := 50 - int(bias*40) // 50 %, more or less by up to 40 with the wealth
+	action := AgentAction{ListingID: snap.ListingID, Direction: "bid", OrderType: "limit", Price: snap.BestAsk}
+	if a.rng.Intn(100) < sellChance {
+		action.Direction, action.Price = "ask", snap.BestBid
+	}
+	if !action.Price.IsPositive() {
+		return cash, units // nothing is offered
+	}
+	if action.Direction == "bid" {
+		qty = min(qty, cash.Div(action.Price).IntPart())
+	} else {
+		qty = min(qty, units)
+	}
+	if qty <= 0 {
+		return cash, units
+	}
+	action.Quantity = qty
+	*actions = append(*actions, action)
+	if action.Direction == "bid" {
+		return cash.Sub(action.Price.Mul(decimal.NewFromInt(qty))), units
+	}
+	return cash, units - qty
 }
 
 // stddev computes the population standard deviation of a slice of decimal values.

@@ -382,6 +382,60 @@ func TestTradesUpdateTheListingAndReachTheListener(t *testing.T) {
 	}
 }
 
+func TestAgentsDoNotTradeWithThemselves(t *testing.T) {
+	b := newBook(t)
+	maker, other := b.agent("10000", 10), b.agent("0", 10)
+	b.submit(b.order(maker, "bid", "100", 3))
+	own, trades := b.submit(b.order(maker, "ask", "99", 2))
+	if len(trades) != 0 || own.Status != "active" {
+		t.Errorf("order is %s after %d trades with its owner", own.Status, len(trades))
+	}
+	if _, trades = b.submit(b.order(other, "ask", "100", 3)); len(trades) != 1 {
+		t.Errorf("%d trades with another agent, want 1", len(trades))
+	}
+}
+
+func TestPriceIsTheMiddleOfTheBook(t *testing.T) {
+	b := newBook(t)
+	var reported []string
+	b.engine.OnPriceChange(func(changed []model.Listing) {
+		for _, l := range changed {
+			reported = append(reported, l.Price.String())
+		}
+	})
+	load := func() (l model.Listing) {
+		b.db.First(&l, b.listing.ID)
+		return l
+	}
+	maker, buyer := b.agent("10000", 20), b.agent("10000", 0)
+	b.submit(b.order(maker, "bid", "98", 5))
+	b.submit(b.order(maker, "ask", "104", 10))
+	b.submit(b.order(buyer, "bid", "104", 1))
+	l := load()
+	testutil.WantDecimal(t, "price", l.Price, "101")
+	testutil.WantDecimal(t, "last trade", l.LastTradePrice, "104")
+	testutil.WantDecimal(t, "high", l.High, "104")
+	testutil.WantDecimal(t, "change", l.Change, "1")
+
+	l.Price = dec("97")
+	if err := b.engine.SetPrices([]model.Listing{l}); err != nil {
+		t.Fatal(err)
+	}
+	l = load()
+	testutil.WantDecimal(t, "price", l.Price, "97")
+	testutil.WantDecimal(t, "low", l.Low, "97")
+	testutil.WantDecimal(t, "high", l.High, "104")
+	testutil.WantDecimal(t, "change", l.Change, "-3")
+	if l.Volume != 1 || len(reported) != 1 || reported[0] != "97" {
+		t.Errorf("volume %d, reported prices %v", l.Volume, reported)
+	}
+	for name, test := range map[string]struct{ bid, ask, want string }{
+		"both sides": {"98", "104", "101"}, "no bid": {"0", "104", "104"}, "empty": {"0", "0", "104"},
+	} {
+		testutil.WantDecimal(t, name, orderbook.MiddlePrice(&l, dec(test.bid), dec(test.ask)), test.want)
+	}
+}
+
 func TestStaleOrderCancellationSkipsFilledOrders(t *testing.T) {
 	b := newBook(t)
 	buyer := b.agent("1000", 0)
@@ -453,7 +507,7 @@ func TestBuyStopLimitBecomesALimitOrder(t *testing.T) {
 		t.Fatalf("bought above the limit: %+v", trades)
 	}
 	b.wantAgent(buyer, "10000", "530", 0, 0)
-	_, trades := b.submit(b.order(maker, "ask", "106", 6))
+	_, trades := b.submit(b.order(b.agent("0", 10), "ask", "106", 6))
 	if len(trades) != 2 {
 		t.Fatalf("the triggered order should trade as a normal limit order, got %+v", trades)
 	}

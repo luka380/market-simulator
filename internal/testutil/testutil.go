@@ -206,3 +206,18 @@ func WantDecimal(t testing.TB, what string, got decimal.Decimal, want string) {
 		t.Errorf("%s = %s, want %s", what, got, want)
 	}
 }
+
+// StartTotals takes what the agents own now as what the conservation check
+// expects. In a real market the seeding records it.
+func StartTotals(t testing.TB, db *gorm.DB) {
+	t.Helper()
+	for _, sql := range []string{
+		"DELETE FROM market_totals",
+		"INSERT INTO market_totals (listing_id, units, cash) SELECT listing_id, SUM(quantity), 0 FROM sim_agent_holdings GROUP BY listing_id",
+		"INSERT INTO market_totals (listing_id, units, cash) SELECT 0, 0, COALESCE(SUM(cash_balance), 0) FROM sim_agents",
+	} {
+		if err := db.Exec(sql).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+}

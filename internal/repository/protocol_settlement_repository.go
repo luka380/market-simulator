@@ -156,14 +156,3 @@ func (r *ProtocolSettlementRepository) EndReversal(id uint64, status string) err
 	return r.db.Model(&model.ProtocolSettlement{}).Where("id = ? AND reversal_status = 'pending'", id).
 		Updates(map[string]any{"reversal_status": status, "next_reversal_at": nil}).Error
 }
-
-// UpgradeSettlements completes settlements that were stored before they named
-// their bank and deadline themselves. It is safe on every start.
-func UpgradeSettlements(db *gorm.DB) error {
-	return db.Exec(`UPDATE protocol_settlements SET
-		bank_id = (SELECT bank_id FROM reservations WHERE reservations.id = reservation_id),
-		listing_id = (SELECT listing_id FROM reservations WHERE reservations.id = reservation_id),
-		deadline = (SELECT expires_at FROM reservations WHERE reservations.id = reservation_id),
-		group_id = id
-		WHERE bank_id = 0 AND EXISTS (SELECT 1 FROM reservations WHERE reservations.id = reservation_id)`).Error
-}

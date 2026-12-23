@@ -2,7 +2,6 @@ package repository
 
 import (
 	"crypto/subtle"
-	"fmt"
 
 	"github.com/market-simulator/internal/model"
 	"gorm.io/gorm"
@@ -33,36 +32,4 @@ func (r *BankRepository) FindByAPIKey(key string) (*model.Bank, error) {
 		return nil, gorm.ErrRecordNotFound
 	}
 	return &bank, nil
-}
-
-// HashStoredAPIKeys converts a database in which banks still have their keys in
-// plain text. The keys keep working. It runs in one transaction and does nothing
-// when there is no such column, so it is safe on every start. Call it before
-// AutoMigrate, which cannot add the required hash column to existing rows.
-func HashStoredAPIKeys(db *gorm.DB) error {
-	if !db.Migrator().HasTable("banks") || !db.Migrator().HasColumn("banks", "api_key") {
-		return nil
-	}
-	return db.Transaction(func(tx *gorm.DB) error {
-		var banks []struct {
-			ID     uint64
-			APIKey string
-		}
-		if err := tx.Table("banks").Select("id", "api_key").Find(&banks).Error; err != nil {
-			return err
-		}
-		if err := tx.Exec("DROP INDEX IF EXISTS idx_banks_api_key").Error; err != nil {
-			return err
-		}
-		if err := tx.Exec("ALTER TABLE banks RENAME COLUMN api_key TO api_key_hash").Error; err != nil {
-			return err
-		}
-		for _, bank := range banks {
-			if err := tx.Table("banks").Where("id = ?", bank.ID).
-				Update("api_key_hash", model.HashAPIKey(bank.APIKey)).Error; err != nil {
-				return fmt.Errorf("bank %d: %w", bank.ID, err)
-			}
-		}
-		return nil
-	})
 }

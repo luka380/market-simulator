@@ -18,9 +18,7 @@ func adminService(db *gorm.DB) *service.AdminService {
 
 func startTotals(t *testing.T, db *gorm.DB) {
 	t.Helper()
-	if err := repository.NewMarketTotalRepository(db).Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.StartTotals(t, db)
 }
 
 func TestConservationFollowsWhatClientsBringAndTake(t *testing.T) {

@@ -119,9 +119,7 @@ func (s *simulator) quote(direction, price string, quantity int64) uint64 {
 
 func (s *simulator) start() {
 	s.t.Helper()
-	if err := repository.NewMarketTotalRepository(s.db).Start(); err != nil {
-		s.t.Fatal(err)
-	}
+	testutil.StartTotals(s.t, s.db)
 }
 
 func (s *simulator) wantConserved() {

@@ -108,10 +108,7 @@ func TestFutureIsReplacedByTheNextYearsContract(t *testing.T) {
 	ask := m.order(t, owner.ID, old.ID, "ask", "71", 4)
 	bid := m.order(t, bidder.ID, old.ID, "bid", "69", 2)
 
-	totals := repository.NewMarketTotalRepository(m.db)
-	if err := totals.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.StartTotals(t, m.db)
 
 	settlement := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
 	m.expire(t, settlement.Add(-time.Second))
@@ -345,9 +342,7 @@ func TestStockThatLeavesItsStrikePricesGetsNewOnes(t *testing.T) {
 	if err := m.db.Create(&model.SimAgent{Name: "maker", Archetype: "market_maker", CashBalance: testutil.Dec("1000"), RiskTolerance: testutil.Dec("0.5")}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := repository.NewMarketTotalRepository(m.db).Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.StartTotals(t, m.db)
 	r, before := NewRepricer(m.db), len(m.live("option"))
 	for _, price := range []float64{100, 103, 106, 106} { // the highest strike is 105
 		if _, err := r.Reprice(today, map[uint64]float64{m.stock.ID: price}); err != nil {

@@ -39,28 +39,3 @@ func (r *MarketTotalRepository) add(change model.MarketTotal) error {
 		}),
 	}).Create(&change).Error
 }
-
-// Started reports whether totals are being kept.
-func (r *MarketTotalRepository) Started() (bool, error) {
-	var count int64
-	err := r.db.Model(&model.MarketTotal{}).Where("listing_id = ?", cashRow).Count(&count).Error
-	return count > 0, err
-}
-
-// Start takes what the agents own now as the expected totals, for a market that
-// was created before totals were kept. Call it before trading starts.
-func (r *MarketTotalRepository) Start() error {
-	return r.db.Transaction(func(tx *gorm.DB) error {
-		if started, err := NewMarketTotalRepository(tx).Started(); err != nil || started {
-			return err
-		}
-		var agents int64
-		if err := tx.Model(&model.SimAgent{}).Count(&agents).Error; err != nil || agents == 0 {
-			return err // a new market, whose seeding records the totals
-		}
-		if err := tx.Exec("INSERT INTO market_totals (listing_id, units, cash) SELECT listing_id, SUM(quantity), 0 FROM sim_agent_holdings GROUP BY listing_id").Error; err != nil {
-			return err
-		}
-		return tx.Exec("INSERT INTO market_totals (listing_id, units, cash) SELECT 0, 0, SUM(cash_balance) FROM sim_agents").Error
-	})
-}

@@ -42,32 +42,11 @@ func main() {
 	}
 	log.Println("connected to database")
 
-	if err := repository.HashStoredAPIKeys(db); err != nil {
-		log.Fatalf("converting stored API keys failed: %v", err)
-	}
-
-	// AutoMigrate all models
+	// Creates the tables, and adds what the models have and the tables lack.
 	if err := db.AutoMigrate(model.All()...); err != nil {
-		log.Fatalf("auto-migration failed: %v", err)
+		log.Fatalf("creating the tables failed: %v", err)
 	}
-	log.Println("database migrated")
-
-	if err := repository.UpgradeSettlements(db); err != nil {
-		log.Fatalf("converting stored settlements failed: %v", err)
-	}
-
-	// Drop the exchange_id column from stocks if it exists (multi-exchange migration)
-	if db.Migrator().HasColumn(&model.Stock{}, "exchange_id") {
-		if err := db.Migrator().DropColumn(&model.Stock{}, "exchange_id"); err != nil {
-			log.Printf("WARNING: could not drop exchange_id from stocks: %v", err)
-		} else {
-			log.Println("migrated: dropped exchange_id from stocks table")
-		}
-	}
-
-	if err := repository.NewMarketTotalRepository(db).Start(); err != nil {
-		log.Fatalf("recording the market totals failed: %v", err)
-	}
+	log.Println("the tables are up to date")
 
 	// InfluxDB connects on first use; without it only price history is missing
 	influxClient := influx.NewClient(cfg.InfluxURL, cfg.InfluxToken, cfg.InfluxOrg, cfg.InfluxBucket)

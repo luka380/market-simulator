@@ -78,7 +78,7 @@ curl -X POST -H "X-Admin-Key: $ADMIN_KEY" localhost:9090/api/admin/fast-mode -d 
 
 `docker compose down` stops everything and keeps the data; `docker compose down -v` also deletes it.
 
-To run the Go program outside Docker (Go 1.26), start only the databases. The addresses in `.env` already match them:
+To run the Go program outside Docker (Go 1.27), start only the databases. The addresses in `.env` already match them:
 
 ```bash
 docker compose up -d --wait postgres influxdb

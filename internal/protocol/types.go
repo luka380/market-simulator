@@ -118,22 +118,29 @@ type CancelOrderResponse struct {
 	RemainingCancelled int64  `json:"remaining_cancelled"`
 }
 
+// SettlementReference says what a message about stock or money belongs to: a
+// reservation or an order. An order can have several fills, each with a
+// settlement of its own.
+type SettlementReference struct {
+	ReservationID *uint64 `json:"reservation_id"`
+	OrderID       *uint64 `json:"order_id"`
+	SettlementID  *uint64 `json:"settlement_id,omitempty"`
+}
+
 type ReceiveStockRequest struct {
-	ReservationID *uint64         `json:"reservation_id"`
-	OrderID       *uint64         `json:"order_id"`
-	Ticker        string          `json:"ticker" binding:"required"`
-	Quantity      int64           `json:"quantity" binding:"required"`
-	Price         decimal.Decimal `json:"price" binding:"required"`
-	TotalCost     decimal.Decimal `json:"total_cost" binding:"required"`
-	Type          string          `json:"type" binding:"required"`
+	SettlementReference
+	Ticker    string          `json:"ticker" binding:"required"`
+	Quantity  int64           `json:"quantity" binding:"required"`
+	Price     decimal.Decimal `json:"price" binding:"required"`
+	TotalCost decimal.Decimal `json:"total_cost" binding:"required"`
+	Type      string          `json:"type" binding:"required"`
 }
 
 type ReceivePaymentRequest struct {
-	ReservationID *uint64         `json:"reservation_id"`
-	OrderID       *uint64         `json:"order_id"`
-	Amount        decimal.Decimal `json:"amount" binding:"required"`
-	Currency      string          `json:"currency" binding:"required"`
-	Type          string          `json:"type" binding:"required"`
+	SettlementReference
+	Amount   decimal.Decimal `json:"amount" binding:"required"`
+	Currency string          `json:"currency" binding:"required"`
+	Type     string          `json:"type" binding:"required"`
 }
 
 type SettlementResponse struct {

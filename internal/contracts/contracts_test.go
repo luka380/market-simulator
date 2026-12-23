@@ -248,6 +248,32 @@ func TestReservedContractWaitsForItsSettlement(t *testing.T) {
 	}
 }
 
+// If the contract expired first, a failed settlement would return units of it.
+func TestTradedContractWaitsForItsSettlement(t *testing.T) {
+	m := newMarket(t)
+	var opened []model.ProtocolSettlement
+	m.engine.OnSettlement(time.Minute, func(s []model.ProtocolSettlement) { opened = append(opened, s...) })
+	old := m.live("futures")[0]
+	m.order(t, m.agent(t, "0", old.ID, 5).ID, old.ID, "ask", "71", 5)
+	limit := testutil.Dec("71")
+	if _, err := m.svc.PlaceOrder(testutil.Bank(t, m.db, "bank").ID, service.PlaceOrderRequest{
+		ListingID: old.ID, Direction: "buy", OrderType: "limit", Quantity: 5, LimitValue: &limit, CallbackURL: "http://client",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	settlement := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := m.expirer.ExpireDue(settlement); err == nil {
+		t.Error("no error for a contract with an open settlement")
+	}
+	if _, err := m.svc.FailSettlement(&opened[0]); err != nil {
+		t.Fatal(err)
+	}
+	m.expire(t, settlement)
+	if live := m.live("futures"); len(live) != 1 || live[0].ID == old.ID {
+		t.Error("the contract did not expire after the settlement had ended")
+	}
+}
+
 func TestBankOrdersEndWithTheContract(t *testing.T) {
 	m := newMarket(t)
 	old := m.live("futures")[0]
@@ -260,7 +286,7 @@ func TestBankOrdersEndWithTheContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	var events []uint64
-	m.engine.OnOrderCancelled(func(o model.BankOrder) { events = append(events, o.ID) })
+	m.engine.OnOrderStatus(func(o model.BankOrder) { events = append(events, o.ID) })
 	m.expire(t, time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC))
 	got, err := m.svc.GetOrder(bank.ID, order.OrderID)
 	if err != nil || got.Status != "cancelled" {

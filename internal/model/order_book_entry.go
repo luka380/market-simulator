@@ -21,6 +21,7 @@ type OrderBookEntry struct {
 	AgentID           *uint64          `gorm:"index;index:idx_orderbook_agent_active,where:status = 'active'" json:"agent_id"`
 	Agent             *SimAgent        `gorm:"foreignKey:AgentID" json:"-"`
 	BankOrderID       *uint64          `gorm:"index" json:"bank_order_id"`
+	Settles           bool             `gorm:"not null;default:false" json:"-"` // fills are settled with the bank, see ProtocolSettlement
 	Status            string           `gorm:"type:varchar(10);not null;default:'active';index:idx_orderbook_matching" json:"status"`
 	ReservedUntil     *time.Time       `json:"reserved_until"`
 	Version           int64            `gorm:"not null;default:1" json:"version"`

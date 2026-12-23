@@ -28,10 +28,11 @@ func (e *Engine) OnBookChange(listener func(listingID uint64, changes []BookChan
 	e.onBookChange = listener
 }
 
-// OnOrderCancelled registers a listener for bank orders that were cancelled, by
-// the bank or because the contract expired. Call it before trading starts.
-func (e *Engine) OnOrderCancelled(listener func(model.BankOrder)) {
-	e.onOrderCancelled = listener
+// OnOrderStatus registers a listener for bank orders whose status changed other
+// than through a fill: they were cancelled or a fill was undone. Call it before
+// trading starts.
+func (e *Engine) OnOrderStatus(listener func(model.BankOrder)) {
+	e.onOrderStatus = listener
 }
 
 // OnPriceChange registers a listener for listings whose price changed without a
@@ -65,10 +66,10 @@ func (e *Engine) PublishTrades(trades []model.Trade) {
 	}
 }
 
-// PublishOrderCancelled notifies the listener after the change is committed.
-func (e *Engine) PublishOrderCancelled(order model.BankOrder) {
-	if e.onOrderCancelled != nil {
-		e.onOrderCancelled(order)
+// PublishOrderStatus notifies the listener after the change is committed.
+func (e *Engine) PublishOrderStatus(order model.BankOrder) {
+	if e.onOrderStatus != nil {
+		e.onOrderStatus(order)
 	}
 }
 

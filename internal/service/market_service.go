@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -171,7 +169,7 @@ func (s *MarketService) Reserve(bankID, listingID uint64, direction string, quan
 
 		// Update reservation total
 		reservation.TotalPrice = totalPrice
-		if err := tx.Save(reservation).Error; err != nil {
+		if err := repository.SaveVersioned(tx, reservation); err != nil {
 			return err
 		}
 
@@ -203,225 +201,6 @@ func (s *MarketService) Reserve(bankID, listingID uint64, direction string, quan
 	return result, nil
 }
 
-// The states of a reservation. When a client confirms, its reservation goes from
-// pending to settling: the orders stay reserved and nothing is traded yet. Once
-// the client has paid or been paid it becomes confirmed, which makes the trades.
-// If that fails or takes too long it is cancelled and the orders are released.
-const (
-	statusPending   = "pending"
-	statusSettling  = "settling"
-	statusConfirmed = "confirmed"
-	statusCancelled = "cancelled"
-	statusExpired   = "expired"
-)
-
-// move describes a change of a reservation's state.
-type move struct {
-	from []string
-	to   string
-	// entry updates one reserved order, which it receives set back to active.
-	entry func(tx *gorm.DB, res *model.Reservation, match *model.ReservationMatch, entry *model.OrderBookEntry) error
-	// finish, if set, runs last in the transaction.
-	finish func(tx *gorm.DB, res *model.Reservation) error
-	// afterCommit, if set, runs while the listing is still locked.
-	afterCommit func()
-}
-
-// moveReservation carries out a move in one transaction. The state is checked
-// under the listing's lock, so of several concurrent attempts to confirm, cancel
-// or release a reservation exactly one succeeds.
-func (s *MarketService) moveReservation(bankID, reservationID uint64, m move) error {
-	res, err := s.resRepo.GetByID(reservationID)
-	if err != nil {
-		return err
-	}
-	if res.BankID != bankID {
-		return errors.New("reservation does not belong to this bank")
-	}
-
-	mu := s.engine.GetLock(res.ListingID)
-	mu.Lock()
-	defer mu.Unlock()
-
-	book := s.engine.NewBookChanges()
-	err = s.db.Transaction(func(tx *gorm.DB) error {
-		var reservation model.Reservation
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&reservation, reservationID).Error; err != nil {
-			return err
-		}
-		if !slices.Contains(m.from, reservation.Status) {
-			return fmt.Errorf("reservation status is %s, expected %s", reservation.Status, strings.Join(m.from, " or "))
-		}
-		if (m.to == statusSettling || m.to == statusConfirmed) && time.Now().After(reservation.ExpiresAt) {
-			return ErrReservationExpired
-		}
-
-		var matches []model.ReservationMatch
-		if err := tx.Where("reservation_id = ?", reservationID).Order("id ASC").Find(&matches).Error; err != nil {
-			return err
-		}
-		for i := range matches {
-			var entry model.OrderBookEntry
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&entry, matches[i].OrderBookEntryID).Error; err != nil {
-				return err
-			}
-			entry.Status = "active" // what a trade leaves unfilled is available again
-			entry.ReservedUntil = nil
-			if err := m.entry(tx, &reservation, &matches[i], &entry); err != nil {
-				return err
-			}
-			book.After(&entry) // it was reserved before, so not in the book
-		}
-		if m.finish != nil {
-			if err := m.finish(tx, &reservation); err != nil {
-				return err
-			}
-		}
-		return tx.Model(&reservation).Update("status", m.to).Error
-	})
-	if err != nil {
-		return err
-	}
-	if m.afterCommit != nil {
-		m.afterCommit()
-	}
-	book.Publish(res.ListingID)
-	return nil
-}
-
-func releaseEntry(tx *gorm.DB, _ *model.Reservation, _ *model.ReservationMatch, entry *model.OrderBookEntry) error {
-	return repository.SaveVersioned(tx, entry)
-}
-
-// closeSettlement ends the settlement of a reservation, if it has one, together
-// with the reservation itself.
-func closeSettlement(status string) func(*gorm.DB, *model.Reservation) error {
-	return func(tx *gorm.DB, res *model.Reservation) error {
-		if res.Status != statusSettling {
-			return nil
-		}
-		ok, err := repository.NewProtocolSettlementRepository(tx).CloseOpen(res.ID, status)
-		if err == nil && !ok {
-			err = fmt.Errorf("reservation %d has no open settlement", res.ID)
-		}
-		return err
-	}
-}
-
-// StartSettlement accepts a client's confirmation. The orders stay reserved for
-// the client until the settlement ends with Confirm or ReleaseSettlement, which
-// has to happen within the timeout.
-func (s *MarketService) StartSettlement(bankID, reservationID uint64, callbackURL string, timeout time.Duration) (*model.ProtocolSettlement, error) {
-	res, _, err := s.GetReservation(bankID, reservationID)
-	if err != nil {
-		return nil, err
-	}
-	ticker, _ := s.resolveListing(res.ListingID)
-	deadline := time.Now().Add(timeout)
-	settlement := &model.ProtocolSettlement{
-		ReservationID:   &res.ID,
-		Direction:       res.Direction,
-		Ticker:          ticker,
-		Quantity:        res.TotalQuantity,
-		Price:           res.TotalPrice.DivRound(decimal.NewFromInt(res.TotalQuantity), 8), // average over all matches
-		TotalCost:       res.TotalPrice,
-		CounterpartyURL: callbackURL,
-		Status:          "confirming",
-	}
-	err = s.moveReservation(bankID, reservationID, move{
-		from: []string{statusPending}, to: statusSettling,
-		entry: func(tx *gorm.DB, _ *model.Reservation, _ *model.ReservationMatch, entry *model.OrderBookEntry) error {
-			entry.Status = "reserved"
-			entry.ReservedUntil = &deadline
-			return repository.SaveVersioned(tx, entry)
-		},
-		finish: func(tx *gorm.DB, res *model.Reservation) error {
-			if err := tx.Model(res).Update("expires_at", deadline).Error; err != nil {
-				return err
-			}
-			return tx.Create(settlement).Error
-		},
-	})
-	if err != nil {
-		return nil, err
-	}
-	return settlement, nil
-}
-
-// Confirm finalizes a reservation: it creates the trades and settles the
-// reserved orders exactly like a fill in the matching engine.
-func (s *MarketService) Confirm(bankID, reservationID uint64) error {
-	var trades []model.Trade
-	return s.moveReservation(bankID, reservationID, move{
-		from: []string{statusPending, statusSettling}, to: statusConfirmed,
-		entry: func(tx *gorm.DB, res *model.Reservation, match *model.ReservationMatch, entry *model.OrderBookEntry) error {
-			trade := model.Trade{
-				ListingID: res.ListingID,
-				// A reservation has no book entry of its own, so both sides
-				// of the trade refer to the reserved entry.
-				BuyEntryID:  entry.ID,
-				SellEntryID: entry.ID,
-				Price:       match.Price,
-				Quantity:    match.Quantity,
-				ExecutedAt:  time.Now(),
-			}
-			if err := tx.Create(&trade).Error; err != nil {
-				return err
-			}
-			trades = append(trades, trade)
-			return s.engine.SettleFill(tx, entry, nil, &trade)
-		},
-		finish:      closeSettlement("settled"),
-		afterCommit: func() { s.engine.PublishTrades(trades) },
-	})
-}
-
-// Cancel restores reserved entries to active status. A client cannot cancel any
-// more once it has confirmed.
-func (s *MarketService) Cancel(bankID, reservationID uint64) error {
-	return s.moveReservation(bankID, reservationID, move{from: []string{statusPending}, to: statusCancelled, entry: releaseEntry})
-}
-
-// ReleaseSettlement ends a settlement that failed. No trade was made, so putting
-// the reserved orders back on the book restores everything.
-func (s *MarketService) ReleaseSettlement(bankID, reservationID uint64) error {
-	return s.moveReservation(bankID, reservationID, move{
-		from: []string{statusSettling}, to: statusCancelled,
-		entry: releaseEntry, finish: closeSettlement("settlement_failed"),
-	})
-}
-
-// OverdueSettlements returns the reservations whose settlement has not ended in
-// time.
-func (s *MarketService) OverdueSettlements() ([]model.Reservation, error) {
-	return s.resRepo.FindExpired(statusSettling)
-}
-
-// ExpireReservations releases pending reservations that have passed their TTL.
-func (s *MarketService) ExpireReservations() error {
-	expired, err := s.resRepo.FindExpired(statusPending)
-	if err != nil {
-		return err
-	}
-	for _, res := range expired {
-		m := move{from: []string{statusPending}, to: statusExpired, entry: releaseEntry}
-		if err := s.moveReservation(res.BankID, res.ID, m); err != nil {
-			log.Printf("WARN: expire reservation %d: %v", res.ID, err)
-			continue
-		}
-		if s.onReservationExpired != nil {
-			res.Status = statusExpired
-			s.onReservationExpired(res)
-		}
-	}
-	return nil
-}
-
-// ReservationByID returns a reservation of any bank.
-func (s *MarketService) ReservationByID(id uint64) (*model.Reservation, error) {
-	return s.resRepo.GetByID(id)
-}
-
 // GetReservation returns a reservation with its matches.
 func (s *MarketService) GetReservation(bankID, reservationID uint64) (*model.Reservation, []model.ReservationMatch, error) {
 	res, err := s.resRepo.GetByID(reservationID)
@@ -446,7 +225,8 @@ type PlaceOrderRequest struct {
 	LimitValue *decimal.Decimal `json:"limit_value"`
 	StopValue  *decimal.Decimal `json:"stop_value"`
 	AllOrNone  bool             `json:"all_or_none"`
-	// CallbackURL, if set, is called for every fill of the order.
+	// CallbackURL, if set, is told about every fill of the order, and every fill
+	// is settled with the bank there.
 	CallbackURL string `json:"callback_url"`
 }
 
@@ -525,6 +305,7 @@ func (s *MarketService) PlaceOrder(bankID uint64, req PlaceOrderRequest) (*BankO
 		RemainingQuantity: req.Quantity,
 		AllOrNone:         req.AllOrNone,
 		BankOrderID:       &bankOrder.ID,
+		Settles:           req.CallbackURL != "",
 		Status:            "active",
 	}
 
@@ -612,36 +393,8 @@ func (s *MarketService) CancelOrder(bankID, orderID uint64) error {
 		return err
 	}
 	book.Publish(order.ListingID)
-	s.engine.PublishOrderCancelled(*order)
+	s.engine.PublishOrderStatus(*order)
 	return nil
-}
-
-// ListOrders returns bank orders with filters.
-func (s *MarketService) ListOrders(bankID uint64, filters repository.BankOrderFilters) ([]BankOrderResult, error) {
-	orders, err := s.bankOrderRepo.ListByBank(bankID, filters)
-	if err != nil {
-		return nil, err
-	}
-
-	var results []BankOrderResult
-	for _, order := range orders {
-		fills, _ := s.bankOrderRepo.GetFillsByOrder(order.ID)
-		totalCost := decimal.Zero
-		var fillResults []FillResult
-		for _, f := range fills {
-			totalCost = totalCost.Add(f.TotalCost)
-			fillResults = append(fillResults, FillResult{
-				TradeID:   f.TradeID,
-				Price:     f.Price,
-				Quantity:  f.Quantity,
-				TotalCost: f.TotalCost,
-				FilledAt:  f.FilledAt,
-			})
-		}
-		results = append(results, *s.buildOrderResult(&order, fillResults, totalCost))
-	}
-
-	return results, nil
 }
 
 // StartExpiryLoop periodically expires pending reservations that have passed their TTL.

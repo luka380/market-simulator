@@ -266,7 +266,7 @@ GET /exchanges/:exchange_id/protocol/reserve/:id
 POST /exchanges/:exchange_id/protocol/reserve/:id/confirm
 ```
 
-Starts the settlement (section 4). The orders stay reserved for the client and the trades are made when the settlement is complete. A confirmed reservation cannot be cancelled any more.
+Starts the settlement (section 4). The orders stay reserved for the client until it has done its part; then the trades are made. A client that sells delivers its stock after this call. A confirmed reservation cannot be cancelled any more.
 
 **Request Body:**
 ```json
@@ -339,7 +339,7 @@ POST /exchanges/:exchange_id/protocol/orders
 | `limit_value`  | decimal | yes for `limit`, `stop_limit`    | Limit price                              |
 | `stop_value`   | decimal | yes for `stop`, `stop_limit`     | Stop trigger price                       |
 | `all_or_none`  | bool    | no                               | Fill entirely or not at all              |
-| `callback_url` | string  | no                               | Called for every fill, see [Order Fill Webhook](#order-fill-webhook). The rules for `callback_url` in section 3.2 apply |
+| `callback_url` | string  | no                               | If set, every fill is reported there (see [Order Fill Webhook](#order-fill-webhook)) and settled (see section 4). The rules for `callback_url` in section 3.2 apply |
 
 **Response:** `201 Created`
 ```json
@@ -390,23 +390,25 @@ Cancels what is not filled yet. Earlier fills stay valid.
 
 ---
 
-### 3.4 Settlement Callbacks
+### 3.4 Settlement Messages
 
-These endpoints are called by the provider on the client. Their paths follow the `callback_url`: with `https://my-exchange.example.com/protocol` the stock arrives at `https://my-exchange.example.com/protocol/receive-stock`.
+Stock and money change hands in two messages. They are the same in both directions: the provider sends them to the `callback_url` of the client, and the client sends them to the provider. With the `callback_url` `https://my-exchange.example.com/protocol`, the stock arrives at `https://my-exchange.example.com/protocol/receive-stock`.
 
-#### Receive Stock Delivery
+Every message names the `reservation_id` or `order_id` it belongs to. An order can have several fills, and each is settled on its own. The provider numbers them with `settlement_id`. A client that answers for an order should repeat that number; without it, the oldest open settlement of the order with a matching amount is meant.
+
+#### Receive Stock
 
 ```
-POST /protocol/receive-stock
+POST {callback_url}/receive-stock                        provider → client: stock that the client bought
+POST /exchanges/:exchange_id/protocol/receive-stock      client → provider: stock that the client sells
 ```
-
-Called by the provider to deliver stock to the buyer.
 
 **Request Body:**
 ```json
 {
   "reservation_id": 1,
   "order_id": null,
+  "settlement_id": 12,
   "ticker": "AAPL",
   "quantity": 100,
   "price": "175.50",
@@ -415,7 +417,7 @@ Called by the provider to deliver stock to the buyer.
 }
 ```
 
-`type` is either `delivery` (normal) or `reversal` (compensation).
+`type` is `delivery` or `reversal`. A reversal takes a delivery back, see [Failures](#failures).
 
 **Response:**
 ```json
@@ -429,32 +431,23 @@ Called by the provider to deliver stock to the buyer.
 #### Receive Payment
 
 ```
-POST /protocol/receive-payment
+POST {callback_url}/receive-payment                      provider → client: money for stock that the client sold
+POST /exchanges/:exchange_id/protocol/receive-payment    client → provider: money for stock that the client bought
 ```
-
-Called by the provider to send payment to the seller.
 
 **Request Body:**
 ```json
 {
   "reservation_id": 1,
   "order_id": null,
+  "settlement_id": 12,
   "amount": "17550.00",
   "currency": "USD",
   "type": "payment"
 }
 ```
 
-`type` is either `payment` (normal) or `reversal` (compensation).
-
-**Response:**
-```json
-{
-  "data": {
-    "status": "accepted"
-  }
-}
-```
+`type` is `payment` or `reversal`. The answer is the same as for stock. The provider accepts only the exact quantity or amount that is due.
 
 #### Order Fill Webhook
 
@@ -486,46 +479,59 @@ A call that fails is not repeated, and calls are dropped if more than 1000 wait 
 
 ## 4. Settlement Saga
 
-When a client confirms a reservation, the provider exchanges stock and payment with it. Until that is complete the reserved orders stay locked and no trade is made, so there is nothing to take back from the other side of the market if it fails.
+A settlement exchanges stock and money with a client. It belongs to a confirmed reservation or to one fill of an order that was placed with a `callback_url`. The client has `SETTLEMENT_TIMEOUT_SECONDS` (60 by default) to do its part.
 
-### Buy Settlement Flow
+Orders without a `callback_url` are not settled. The provider only records their fills.
 
-1. Client confirms reservation on provider
-2. Provider creates a settlement record (`status: confirming`)
-3. Provider delivers stock to client via `POST /protocol/receive-stock` (`type: delivery`)
-4. Settlement moves to `stock_delivered`
-5. Client sends payment to provider via `POST /protocol/receive-payment` (`type: payment`)
-6. The trades are made and the settlement moves to `settled`
+### Reservations
 
-### Sell Settlement Flow
+The reserved orders stay locked and nothing is traded until the client has done its part.
 
-1. Client confirms sell reservation on provider
-2. Provider sends payment to client via `POST /protocol/receive-payment` (`type: payment`)
-3. The trades are made and the settlement moves to `settled`
+| Step | The client buys                                                | The client sells                                               |
+|------|----------------------------------------------------------------|----------------------------------------------------------------|
+| 1    | It confirms; the settlement is `confirming`                    | It confirms; the settlement is `confirming`                    |
+| 2    | The provider delivers the stock: `stock_delivered`             | The client delivers the stock: `stock_received`                |
+| 3    | The client pays; the trades are made                           | The provider pays; the trades are made                         |
+| 4    | `settled`, and the reservation is `confirmed`                  | `settled`, and the reservation is `confirmed`                  |
+
+### Orders
+
+An order trades at once when it meets another one. The settlement follows, and until it ends simulated agents cannot use what they received.
+
+| Step | A buy order is filled                                          | A sell order is filled                                         |
+|------|----------------------------------------------------------------|----------------------------------------------------------------|
+| 1    | The provider delivers the stock: `stock_delivered`             | The provider pays: `payment_sent`                              |
+| 2    | The client pays: `settled`                                     | The client delivers the stock: `settled`                       |
+
+### Trades with a client on both sides
+
+If the other side of a trade is settled too, both settlements succeed or fail together. A client that has done its part first sees `payment_received` or `stock_received` until the other one has done its part as well. The same is true for all fills of an all-or-none order.
 
 ### Failures
 
-A settlement fails if the client cannot be reached, answers with an error, or, when it buys, does not pay within `SETTLEMENT_TIMEOUT_SECONDS` (60 by default) of its confirmation. Then, in one step and only once:
+A settlement fails if the client cannot be reached, answers with an error, or does not do its part in time. Then, in one step and only once:
 
-- the settlement moves to `settlement_failed` and the reservation to `cancelled`
-- the reserved orders return to the book with the cash or units that were locked behind them; no trade is recorded
+- the settlement moves to `settlement_failed`
+- a reservation moves to `cancelled`, and the reserved orders return to the book with the cash or units that were locked behind them
+- a trade that was made already is undone by a compensating trade. The orders lose the fill, which `GET /orders/:id` shows as a second fill with a negative quantity. An order of a client that failed is `cancelled`. An order of anyone else waits in the book again, and its owner gets an `order_status` event. Compensating trades change neither the price nor the volume of the listing, and there is no `trade` event for them
 
-A payment that arrives later is answered with `payment_rejected`.
+What a client sends later is answered with `settlement_failed`.
 
-The provider then sends the message of the delivery again with `type: reversal`. The client must take back the stock, or return the money, that it booked for this `reservation_id`, and ignore the message if it booked nothing or has already handled it.
+The provider then sends its message to the client again with `type: reversal`. This also goes to a client that did its part if the trade failed because of the other side. The client must take back what it booked for this `reservation_id` or `settlement_id`: it gives up what it received and has again what it sent. It ignores the message if it booked nothing or has already handled it.
 
-The reversal is repeated until the client accepts it, over REST with a `2xx` answer and over WebSocket as described in section 7.7. The pause between two attempts starts at 15 seconds and doubles up to one hour. After 20 attempts, about 12 hours, the provider gives up. Attempts continue after a restart. An answer can get lost, so **the same reversal can arrive more than once**; `reservation_id` identifies it. The provider restores its own books once, whatever happens to the message.
-
-Orders placed with `POST /orders` do not start a settlement; their fills are reported by the order itself, by `order_fill` events and to the `callback_url` of the order.
+The reversal is repeated until the client accepts it, over REST with a `2xx` answer and over WebSocket as described in section 7.7. The pause between two attempts starts at 15 seconds and doubles up to one hour. After 20 attempts, about 12 hours, the provider gives up. Attempts continue after a restart. An answer can get lost, so **the same reversal can arrive more than once**. The provider restores its own books once, whatever happens to the message.
 
 ### Settlement States
 
-| Status              | Description                                     |
-|---------------------|-------------------------------------------------|
-| `confirming`        | Settlement created, stock or payment is being sent |
-| `stock_delivered`   | Stock delivered, awaiting payment               |
-| `settled`           | Both sides fulfilled, trades made               |
-| `settlement_failed` | Failed or not paid in time; everything released |
+| Status              | Description                                                            |
+|---------------------|------------------------------------------------------------------------|
+| `confirming`        | The settlement has begun, nothing has changed hands                    |
+| `stock_delivered`   | The client has the stock and has to pay                                |
+| `payment_sent`      | The client has the money for its filled sell order and has to deliver  |
+| `payment_received`  | The client has paid; the other side of the trade is not finished       |
+| `stock_received`    | The client has delivered; it is being paid, or the other side of the trade is not finished |
+| `settled`           | Both sides have what they traded                                       |
+| `settlement_failed` | Failed or not completed in time; everything is undone                  |
 
 ---
 
@@ -550,7 +556,9 @@ All errors follow the standard envelope:
 | `insufficient_quantity` | 409     | The order book does not hold enough units to reserve |
 | `reservation_expired` | 410       | The reservation was not confirmed in time      |
 | `confirm_failed`    | 400         | Reservation could not be confirmed             |
-| `payment_rejected`  | 400         | Wrong amount, or no payment is due (any more)  |
+| `payment_rejected`  | 400         | Wrong amount, or no payment is due             |
+| `delivery_rejected` | 400         | Wrong ticker or quantity, or no delivery is due |
+| `settlement_failed` | 502         | The settlement has failed and was undone       |
 | `cancel_failed`     | 400         | Reservation or order could not be cancelled    |
 | `order_failed`      | 400         | Order could not be placed                      |
 | `unauthorized`      | 401         | Missing or invalid X-Protocol-Key              |
@@ -578,7 +586,7 @@ A client (Bank B) wants to buy 50 shares of AAPL on Exchange 1.
    <- { "status": "confirmed", "settlement": "in_progress" }
 
 4. Provider calls POST https://bank-b.example.com/protocol/receive-stock
-   -> { "reservation_id": 7, "ticker": "AAPL", "quantity": 50, "price": "175.50", "total_cost": "8775.00", "type": "delivery" }
+   -> { "reservation_id": 7, "settlement_id": 3, "ticker": "AAPL", "quantity": 50, "price": "175.50", "total_cost": "8775.00", "type": "delivery" }
 
 5. Bank B calls POST /exchanges/1/protocol/receive-payment
    -> { "reservation_id": 7, "amount": "8775.00", "currency": "USD", "type": "payment" }
@@ -604,7 +612,12 @@ A client wants to place a standing buy order that stays on the book.
    <- { "order_id": 12, "status": "active", "filled_quantity": 0 }
 
    (Each fill is sent to https://bank-b.example.com/protocol/webhook/order-fill
-    and appears here and as an order_fill event over WebSocket)
+    and appears here and as an order_fill event over WebSocket.
+    The provider also delivers its stock, which Bank B has to pay for:)
+   <- POST https://bank-b.example.com/protocol/receive-stock
+      { "order_id": 12, "settlement_id": 4, "ticker": "AAPL", "quantity": 40, "price": "170.00", "total_cost": "6800.00", "type": "delivery" }
+   -> POST /exchanges/1/protocol/receive-payment
+      { "order_id": 12, "settlement_id": 4, "amount": "6800.00", "currency": "USD", "type": "payment" }
 
 3. DELETE /exchanges/1/protocol/orders/12
    <- { "status": "cancelled", "filled_quantity": 0, "remaining_cancelled": 100 }
@@ -711,8 +724,8 @@ There are three message types on the wire:
 | `place_order`          | C → S     | `ticker`, `direction`, `order_type`, `quantity`, `limit_value`, `stop_value`, `all_or_none`, `callback_url` | Place a standing order on the book             |
 | `get_order`            | C → S     | `order_id`                                                                                | Get order status and fills                       |
 | `cancel_order`         | C → S     | `order_id`                                                                                | Cancel an active order                           |
-| `receive_stock`        | C → S     | `ticker`, `quantity`, `price`, `total_cost`, `type`, `reservation_id`, `order_id`        | Accept a stock delivery from the provider        |
-| `receive_payment`      | C → S     | `amount`, `currency`, `type`, `reservation_id`, `order_id`                               | Accept a payment from the provider               |
+| `receive_stock`        | C → S     | as in [Receive Stock](#receive-stock)                                                     | Deliver stock that the client sells, or accept a reversal |
+| `receive_payment`      | C → S     | as in [Receive Payment](#receive-payment)                                                 | Pay for stock that the client bought, or accept a reversal |
 
 ### 7.5 Events
 
@@ -722,11 +735,11 @@ There are three message types on the wire:
 | `trade`              | Subscription       | A trade was executed; payload: `{listing_id, ticker, price, quantity, executed_at}` |
 | `orderbook_update`   | Subscription       | The quantity at one price changed; payload: `{listing_id, ticker, side, price, total_quantity, action}`, see below |
 | `order_fill`         | Automatic (bank)   | One of the bank's orders received a partial or full fill; payload as in the [Order Fill Webhook](#order-fill-webhook) |
-| `order_status`       | Automatic (bank)   | One of the bank's orders ended; payload: `{order_id, status, filled_quantity, remaining_quantity}` with `status` `filled` or `cancelled` |
+| `order_status`       | Automatic (bank)   | One of the bank's orders ended or lost a fill whose settlement failed; payload: `{order_id, status, filled_quantity, remaining_quantity}` |
 | `reservation_expired` | Automatic (bank)  | A reservation was not confirmed in time; payload: `{reservation_id, status}` |
-| `settlement_update`  | Automatic (bank)   | A settlement reached the next state of section 4; payload: `{settlement_id, reservation_id, status}` |
-| `receive_stock`      | Automatic (bank)   | Provider delivers stock to the buyer during settlement              |
-| `receive_payment`    | Automatic (bank)   | Provider delivers payment to the seller during settlement           |
+| `settlement_update`  | Automatic (bank)   | A settlement reached the next state of section 4; payload: `{settlement_id, reservation_id, order_id, status}` |
+| `receive_stock`      | Automatic (bank)   | The provider delivers stock to the buyer, or takes it back           |
+| `receive_payment`    | Automatic (bank)   | The provider pays the seller, or takes the money back                |
 
 `high`, `low`, `volume` and `change` belong to the trading day, which begins at midnight UTC of the market clock.
 
@@ -753,20 +766,26 @@ To subscribe to all tickers use the wildcard `"*"`:
 
 ### 7.7 Settlement over WebSocket
 
-During the settlement saga the provider attempts to deliver assets by pushing `receive_stock` and `receive_payment` events directly over WebSocket:
+While the bank is connected, the provider sends the messages of section 3.4 as events:
 
 ```json
-{"event": "receive_stock", "data": {"ticker": "APXT", "quantity": 50, "price": "52.30", "total_cost": "2615.00", "type": "delivery", "reservation_id": 7}}
-{"event": "receive_payment", "data": {"amount": "2615.00", "currency": "USD", "type": "payment", "reservation_id": 7}}
+{"event": "receive_stock", "data": {"reservation_id": 7, "order_id": null, "settlement_id": 3, "ticker": "APXT", "quantity": 50, "price": "52.30", "total_cost": "2615.00", "type": "delivery"}}
+{"event": "receive_payment", "data": {"reservation_id": 8, "order_id": null, "settlement_id": 4, "amount": "2615.00", "currency": "USD", "type": "payment"}}
 ```
 
-A failed settlement sends the same event again with `"type": "reversal"`. Accept it by calling `receive_stock` or `receive_payment` with the same `type` and `reservation_id`; until then it is repeated:
+The client does its part with the method of the same name:
 
 ```json
-{"id": 9, "method": "receive_stock", "params": {"ticker": "APXT", "quantity": 50, "type": "reversal", "reservation_id": 7}}
+{"id": 8, "method": "receive_payment", "params": {"reservation_id": 7, "settlement_id": 3, "amount": "2615.00", "currency": "USD", "type": "payment"}}
 ```
 
-If the bank is **not connected** via WebSocket, the provider falls back to the REST callback URL supplied in the `confirm_reservation` params.
+A failed settlement sends its event again with `"type": "reversal"`. Accept it by calling the method with the same `type` and IDs; until then it is repeated:
+
+```json
+{"id": 9, "method": "receive_stock", "params": {"reservation_id": 7, "settlement_id": 3, "ticker": "APXT", "quantity": 50, "type": "reversal"}}
+```
+
+If the bank is **not connected** via WebSocket, the provider calls the `callback_url` of the reservation or order instead.
 
 ### 7.8 Example: Full Trading Flow over WebSocket
 

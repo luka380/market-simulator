@@ -57,6 +57,10 @@ func main() {
 	}
 	log.Println("database migrated")
 
+	if err := repository.UpgradeSettlements(db); err != nil {
+		log.Fatalf("converting stored settlements failed: %v", err)
+	}
+
 	// Drop the exchange_id column from stocks if it exists (multi-exchange migration)
 	if db.Migrator().HasColumn(&model.Stock{}, "exchange_id") {
 		if err := db.Migrator().DropColumn(&model.Stock{}, "exchange_id"); err != nil {
@@ -122,6 +126,7 @@ func main() {
 	// Protocol components
 	settlementExecutor := protocol.NewSettlementExecutor(marketSvc, settlementRepo, extExchRepo, wsManager, callbackClient,
 		time.Duration(cfg.SettlementTimeoutSeconds)*time.Second)
+	settlementExecutor.Listen(engine)
 	protocolProvider := protocol.NewProviderHandler(listingRepo, stockRepo, exchangeRepo, obRepo, historySvc, marketSvc, settlementExecutor)
 	callbackHandler := protocol.NewCallbackHandler()
 	wsHandler := protocol.NewWSHandler(wsManager, bankRepo, protocolProvider)

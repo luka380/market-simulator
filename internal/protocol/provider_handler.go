@@ -336,24 +336,32 @@ func (h *ProviderHandler) resolveExchangeName(exchangeID uint64) string {
 	return ""
 }
 
-// ReceivePayment handles POST /exchanges/:exchange_id/protocol/receive-payment
-// This is the provider-side endpoint for receiving payment from a counterparty.
+// ReceivePayment takes money from a client.
+// POST /exchanges/:exchange_id/protocol/receive-payment
 func (h *ProviderHandler) ReceivePayment(c *gin.Context) {
-	_, ok := parseExchangeID(c)
-	if !ok {
+	if _, ok := parseExchangeID(c); !ok {
 		return
 	}
-
 	var req ReceivePaymentRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		middleware.ApiError(c, http.StatusBadRequest, "validation_error", err.Error())
 		return
 	}
+	answer, problem := h.receivePayment(c.MustGet("bank_id").(uint64), &req)
+	respond(c, answer, problem)
+}
 
-	if err := h.recordPayment(c.MustGet("bank_id").(uint64), &req); err != nil {
-		middleware.ApiError(c, http.StatusBadRequest, "payment_rejected", err.Error())
+// ReceiveStock takes stock from a client.
+// POST /exchanges/:exchange_id/protocol/receive-stock
+func (h *ProviderHandler) ReceiveStock(c *gin.Context) {
+	if _, ok := parseExchangeID(c); !ok {
 		return
 	}
-
-	middleware.ApiSuccess(c, SettlementResponse{Status: "accepted"})
+	var req ReceiveStockRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", err.Error())
+		return
+	}
+	answer, problem := h.receiveStock(c.MustGet("bank_id").(uint64), &req)
+	respond(c, answer, problem)
 }

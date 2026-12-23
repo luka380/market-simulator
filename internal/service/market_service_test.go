@@ -54,6 +54,11 @@ func (m *market) reserve(direction string, qty int64) *service.ReserveResult {
 	return res
 }
 
+func (m *market) confirm(bankID, reservationID uint64) error {
+	_, err := m.svc.Confirm(bankID, reservationID)
+	return err
+}
+
 func (m *market) wantAgent(id uint64, cash, locked string, qty, lockedQty int64) {
 	m.t.Helper()
 	a, h := testutil.LoadAgent(m.t, m.db, id), testutil.LoadHolding(m.t, m.db, id, m.listing.ID)
@@ -100,7 +105,7 @@ func TestConfirmedBuyPaysTheSellingAgents(t *testing.T) {
 	}
 	m.wantAgent(seller, "0", "0", 20, 20) // nothing moves before the confirmation
 
-	if err := m.svc.Confirm(m.bank.ID, res.ReservationID); err != nil {
+	if err := m.confirm(m.bank.ID, res.ReservationID); err != nil {
 		t.Fatal(err)
 	}
 	m.wantStatus(res.ReservationID, "confirmed")
@@ -121,7 +126,7 @@ func TestConfirmedSaleDeliversUnitsToTheBuyingAgent(t *testing.T) {
 	buyer := testutil.Agent(t, m.db, "1000", m.listing.ID, 0).ID
 	m.quote(buyer, "bid", "99", 10)
 	res := m.reserve("sell", 10)
-	if err := m.svc.Confirm(m.bank.ID, res.ReservationID); err != nil {
+	if err := m.confirm(m.bank.ID, res.ReservationID); err != nil {
 		t.Fatal(err)
 	}
 	m.wantAgent(buyer, "10", "0", 10, 0)
@@ -137,7 +142,7 @@ func TestReservationClosesOnlyOnce(t *testing.T) {
 	for i := range cap(results) {
 		go func() {
 			if i%2 == 0 {
-				results <- m.svc.Confirm(m.bank.ID, res.ReservationID)
+				results <- m.confirm(m.bank.ID, res.ReservationID)
 			} else {
 				results <- m.svc.Cancel(m.bank.ID, res.ReservationID)
 			}
@@ -167,7 +172,7 @@ func TestReservationHidesLiquidityUntilCancelled(t *testing.T) {
 
 	other := testutil.Bank(t, m.db, "other")
 	wantErr(t, m.svc.Cancel(other.ID, res.ReservationID), "does not belong")
-	wantErr(t, m.svc.Confirm(other.ID, res.ReservationID), "does not belong")
+	wantErr(t, m.confirm(other.ID, res.ReservationID), "does not belong")
 
 	if err := m.svc.Cancel(m.bank.ID, res.ReservationID); err != nil {
 		t.Fatal(err)
@@ -184,7 +189,7 @@ func TestExpiredReservationIsReleased(t *testing.T) {
 	seller := testutil.Agent(t, m.db, "0", m.listing.ID, 10).ID
 	entry := m.quote(seller, "ask", "100", 10)
 	res := m.reserve("buy", 10)
-	wantErr(t, m.svc.Confirm(m.bank.ID, res.ReservationID), "expired")
+	wantErr(t, m.confirm(m.bank.ID, res.ReservationID), "expired")
 	if err := m.svc.ExpireReservations(); err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +232,7 @@ func TestRestingBankOrderLearnsOfReservationFill(t *testing.T) {
 	ask := m.place(maker.ID, "sell", "limit", "100", 10)
 	res := m.reserve("buy", 10)
 	wantErr(t, m.svc.CancelOrder(maker.ID, ask.OrderID), "reserved")
-	if err := m.svc.Confirm(m.bank.ID, res.ReservationID); err != nil {
+	if err := m.confirm(m.bank.ID, res.ReservationID); err != nil {
 		t.Fatal(err)
 	}
 	got, err := m.svc.GetOrder(maker.ID, ask.OrderID)

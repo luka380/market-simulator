@@ -34,7 +34,7 @@ func (f *Feed) Listen(engine *orderbook.Engine) {
 	engine.OnTrade(f.Publish)
 	engine.OnPriceChange(f.PricesChanged)
 	engine.OnBookChange(f.BookChanged)
-	engine.OnOrderCancelled(func(order model.BankOrder) { f.orderStatus(&order, order.Status, order.FilledQuantity) })
+	engine.OnOrderStatus(func(order model.BankOrder) { f.orderStatus(&order, order.Status, order.FilledQuantity) })
 }
 
 // Publish sends "trade" and "price_update" to the exchange's subscribers and
@@ -119,7 +119,7 @@ func (f *Feed) orderFilled(fill model.BankOrderFill) {
 	}
 }
 
-// orderStatus reports that an order has ended.
+// orderStatus reports that an order has ended or lost a fill.
 func (f *Feed) orderStatus(order *model.BankOrder, status string, filled int64) {
 	f.manager.SendToBank(order.BankID, WSEvent{Event: "order_status", Data: map[string]any{
 		"order_id": order.ID, "status": status, "filled_quantity": filled, "remaining_quantity": order.Quantity - filled,

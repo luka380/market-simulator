@@ -112,6 +112,7 @@ func SetupRouter(
 
 		// Settlement
 		proto.POST("/receive-payment", protocolProvider.ReceivePayment)
+		proto.POST("/receive-stock", protocolProvider.ReceiveStock)
 	}
 
 	// WebSocket clients authenticate with their first message, not with a header

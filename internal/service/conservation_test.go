@@ -55,7 +55,7 @@ func TestConservationFollowsWhatClientsBringAndTake(t *testing.T) {
 	}
 	check("after a client bought 3 at 101", "2000303", 17)
 
-	if err := m.svc.Confirm(m.bank.ID, m.reserve("sell", 5).ReservationID); err != nil {
+	if err := m.confirm(m.bank.ID, m.reserve("sell", 5).ReservationID); err != nil {
 		t.Fatal(err)
 	}
 	check("after a client sold 5 at 99", "1999808", 22)

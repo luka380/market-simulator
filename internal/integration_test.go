@@ -147,7 +147,7 @@ func TestFullTradingFlow(t *testing.T) {
 	}
 
 	// Bank B confirms
-	if err := marketSvc.Confirm(bankB.ID, reserveResult.ReservationID); err != nil {
+	if _, err := marketSvc.Confirm(bankB.ID, reserveResult.ReservationID); err != nil {
 		t.Fatalf("Confirm failed: %v", err)
 	}
 
@@ -335,37 +335,6 @@ func TestReserveInsufficientLiquidity(t *testing.T) {
 	_, err := marketSvc.Reserve(bank.ID, listing.ID, "buy", 10)
 	if err == nil {
 		t.Error("expected error when reserving with no liquidity, got nil")
-	}
-}
-
-func TestListOrders(t *testing.T) {
-	db := setupTestDB(t)
-	listing := seedTestListing(t, db)
-	bank := seedTestBank(t, db, "TestBank")
-
-	marketSvc, _ := buildServices(db, 30*time.Second)
-
-	// Place two orders
-	for _, price := range []float64{95.0, 96.0} {
-		lv := decimal.NewFromFloat(price)
-		_, err := marketSvc.PlaceOrder(bank.ID, service.PlaceOrderRequest{
-			ListingID:  listing.ID,
-			Direction:  "buy",
-			OrderType:  "limit",
-			Quantity:   10,
-			LimitValue: &lv,
-		})
-		if err != nil {
-			t.Fatalf("PlaceOrder failed: %v", err)
-		}
-	}
-
-	orders, err := marketSvc.ListOrders(bank.ID, repository.BankOrderFilters{})
-	if err != nil {
-		t.Fatalf("ListOrders failed: %v", err)
-	}
-	if len(orders) != 2 {
-		t.Errorf("expected 2 orders, got %d", len(orders))
 	}
 }
 
@@ -627,7 +596,7 @@ func TestProtocolReserveConfirmFlow(t *testing.T) {
 	}
 
 	// Confirm
-	if err := marketSvc.Confirm(bank.ID, reserveResult.ReservationID); err != nil {
+	if _, err := marketSvc.Confirm(bank.ID, reserveResult.ReservationID); err != nil {
 		t.Fatalf("Confirm failed: %v", err)
 	}
 

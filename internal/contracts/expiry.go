@@ -16,9 +16,9 @@ import (
 	"github.com/market-simulator/internal/repository"
 )
 
-// errReserved means that a client holds a reservation on the contract. It ends
-// within minutes, and the contract expires after that.
-var errReserved = errors.New("orders are reserved")
+// errReserved means that a client holds a reservation on the contract or has not
+// settled a trade yet. That ends within minutes, and the contract expires then.
+var errReserved = errors.New("orders are reserved or trades not settled")
 
 // Expirer removes contracts from the market when they reach their settlement
 // date. In their place it lists new ones, and the units that agents hold move
@@ -215,7 +215,7 @@ func (e *Expirer) replace(securityType string, securityIDs []uint64, now time.Ti
 		books[id].Publish(id)
 	}
 	for _, order := range cancelled {
-		e.engine.PublishOrderCancelled(order)
+		e.engine.PublishOrderStatus(order)
 	}
 	return ids, nil
 }
@@ -264,6 +264,13 @@ func moveHoldings(tx *gorm.DB, from, to uint64, price decimal.Decimal) error {
 // cancelOrders takes every order out of the books of the listings and releases
 // the cash and units behind them. It returns the orders that belong to banks.
 func (e *Expirer) cancelOrders(tx *gorm.DB, listingIDs []uint64, books map[uint64]*orderbook.BookChanges) ([]model.BankOrder, error) {
+	unsettled, err := repository.NewProtocolSettlementRepository(tx).AnyOpen(listingIDs)
+	if err != nil {
+		return nil, err
+	}
+	if unsettled {
+		return nil, errReserved
+	}
 	var entries []model.OrderBookEntry
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 		Where("listing_id IN ? AND status IN ('active','reserved')", listingIDs).Order("id").Find(&entries).Error; err != nil {

@@ -14,6 +14,12 @@ import (
 // waits long for it.
 const deleteBatch = 2000
 
+// child is a table whose rows belong to a row of another one, named by column.
+type child struct {
+	table  any
+	column string
+}
+
 // RetentionService deletes trades, orders and reservations that ended long ago.
 // Nothing that is still active, or that something active refers to, is deleted.
 type RetentionService struct {
@@ -49,25 +55,27 @@ func (s *RetentionService) Start(ctx context.Context) {
 func (s *RetentionService) DeleteBefore(ctx context.Context, cutoff time.Time) (int64, error) {
 	cutoff = cutoff.UTC()
 	db := s.db.WithContext(ctx)
-	unused := func(child any, column, parent string) *gorm.DB {
-		return db.Model(child).Select("1").Where(column + " = " + parent)
+	unsettled := func(column, parent string) *gorm.DB { // settlements that are open, new or still being reversed
+		return db.Model(&model.ProtocolSettlement{}).Select("1").Where(column+" = "+parent).
+			Where("status NOT IN ('settled','settlement_failed') OR reversal_status = 'pending' OR updated_at >= ?", cutoff)
+	}
+	unused := func(table any, column, parent string) *gorm.DB {
+		return db.Model(table).Select("1").Where(column + " = " + parent)
 	}
 	steps := []struct {
 		old      *gorm.DB
 		table    any
-		children []any
-		column   string // of the children, naming the row
+		children []child
 	}{
 		{
-			old:   db.Model(&model.BankOrder{}).Where("status IN ('filled','cancelled') AND updated_at < ?", cutoff),
-			table: &model.BankOrder{}, children: []any{&model.BankOrderFill{}}, column: "bank_order_id",
+			old: db.Model(&model.BankOrder{}).Where("status IN ('filled','cancelled') AND updated_at < ?", cutoff).
+				Where("NOT EXISTS (?)", unsettled("order_id", "bank_orders.id")),
+			table: &model.BankOrder{}, children: []child{{&model.BankOrderFill{}, "bank_order_id"}, {&model.ProtocolSettlement{}, "order_id"}},
 		},
 		{
-			// A reversal that is still being repeated needs its reservation.
 			old: db.Model(&model.Reservation{}).Where("status IN ('confirmed','cancelled','expired') AND created_at < ?", cutoff).
-				Where("NOT EXISTS (?)", unused(&model.ProtocolSettlement{}, "reservation_id", "reservations.id").
-					Where("reversal_status = 'pending' OR updated_at >= ?", cutoff)),
-			table: &model.Reservation{}, children: []any{&model.ReservationMatch{}, &model.ProtocolSettlement{}}, column: "reservation_id",
+				Where("NOT EXISTS (?)", unsettled("reservation_id", "reservations.id")),
+			table: &model.Reservation{}, children: []child{{&model.ReservationMatch{}, "reservation_id"}, {&model.ProtocolSettlement{}, "reservation_id"}},
 		},
 		{
 			old: db.Model(&model.Trade{}).Where("executed_at < ?", cutoff).
@@ -95,8 +103,8 @@ func (s *RetentionService) DeleteBefore(ctx context.Context, cutoff time.Time) (
 				break
 			}
 			if err := db.Transaction(func(tx *gorm.DB) error {
-				for _, child := range step.children {
-					if err := tx.Where(step.column+" IN ?", ids).Delete(child).Error; err != nil {
+				for _, c := range step.children {
+					if err := tx.Where(c.column+" IN ?", ids).Delete(c.table).Error; err != nil {
 						return err
 					}
 				}

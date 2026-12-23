@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/market-simulator/internal/model"
+	"github.com/market-simulator/internal/repository"
 	"github.com/market-simulator/internal/testutil"
 )
 
@@ -16,6 +17,11 @@ func (m *market) startSettlement(reservationID uint64) *model.ProtocolSettlement
 		m.t.Fatal(err)
 	}
 	return s
+}
+
+func (m *market) fail(s *model.ProtocolSettlement) error {
+	_, err := m.svc.FailSettlement(s)
+	return err
 }
 
 func (m *market) wantSettlement(id uint64, want string) {
@@ -59,13 +65,13 @@ func TestNothingTradesUntilTheSettlementEnds(t *testing.T) {
 	_, err := m.svc.StartSettlement(m.bank.ID, res.ReservationID, "http://client", time.Minute)
 	wantErr(t, err, "settling")
 
-	if err := m.svc.Confirm(m.bank.ID, res.ReservationID); err != nil {
+	if err := m.confirm(m.bank.ID, res.ReservationID); err != nil {
 		t.Fatal(err)
 	}
 	m.wantStatus(res.ReservationID, "confirmed")
 	m.wantSettlement(s.ID, "settled")
 	m.wantAgent(seller, "400", "0", 6, 6)
-	wantErr(t, m.svc.ReleaseSettlement(m.bank.ID, res.ReservationID), "confirmed")
+	wantErr(t, m.fail(s), "confirmed")
 	m.wantAgent(seller, "400", "0", 6, 6)
 }
 
@@ -76,7 +82,7 @@ func TestFailedSettlementRestoresTheBooks(t *testing.T) {
 			before := testutil.Books(t, m.db)
 			res := m.reserve(direction, 12) // an agent's order and part of the bank's
 			s := m.startSettlement(res.ReservationID)
-			if err := m.svc.ReleaseSettlement(m.bank.ID, res.ReservationID); err != nil {
+			if err := m.fail(s); err != nil {
 				t.Fatal(err)
 			}
 			m.wantStatus(res.ReservationID, "cancelled")
@@ -84,8 +90,8 @@ func TestFailedSettlementRestoresTheBooks(t *testing.T) {
 			if after := testutil.Books(t, m.db); after != before {
 				t.Errorf("before:\n%safter:\n%s", before, after)
 			}
-			wantErr(t, m.svc.ReleaseSettlement(m.bank.ID, res.ReservationID), "cancelled")
-			wantErr(t, m.svc.Confirm(m.bank.ID, res.ReservationID), "cancelled")
+			wantErr(t, m.fail(s), "cancelled")
+			wantErr(t, m.confirm(m.bank.ID, res.ReservationID), "cancelled")
 			if after := testutil.Books(t, m.db); after != before {
 				t.Errorf("a second attempt changed the books:\n%s", after)
 			}
@@ -107,9 +113,9 @@ func TestSettlementEndsOnlyOnce(t *testing.T) {
 			for i := range cap(results) {
 				go func() {
 					<-start
-					if i%2 == 0 && m.svc.Confirm(m.bank.ID, res.ReservationID) == nil {
+					if i%2 == 0 && m.confirm(m.bank.ID, res.ReservationID) == nil {
 						results <- "settled"
-					} else if i%2 == 1 && m.svc.ReleaseSettlement(m.bank.ID, res.ReservationID) == nil {
+					} else if i%2 == 1 && m.fail(s) == nil {
 						results <- "settlement_failed"
 					} else {
 						results <- ""
@@ -144,19 +150,20 @@ func TestSettlementEndsOnlyOnce(t *testing.T) {
 func TestOverdueSettlementCanOnlyBeReleased(t *testing.T) {
 	m, _ := newTwoSidedMarket(t)
 	res := m.reserve("buy", 1)
-	if overdue, err := m.svc.OverdueSettlements(); err != nil || len(overdue) != 0 {
+	settlements := repository.NewProtocolSettlementRepository(m.db)
+	if overdue, err := settlements.Overdue(); err != nil || len(overdue) != 0 {
 		t.Fatalf("overdue = %v, %v; want none", overdue, err)
 	}
 	if _, err := m.svc.StartSettlement(m.bank.ID, res.ReservationID, "", -time.Second); err != nil {
 		t.Fatal(err)
 	}
-	wantErr(t, m.svc.Confirm(m.bank.ID, res.ReservationID), "expired")
+	wantErr(t, m.confirm(m.bank.ID, res.ReservationID), "expired")
 	if err := m.svc.ExpireReservations(); err != nil {
 		t.Fatal(err)
 	}
 	m.wantStatus(res.ReservationID, "settling") // not a pending reservation any more
-	overdue, err := m.svc.OverdueSettlements()
-	if err != nil || len(overdue) != 1 || overdue[0].ID != res.ReservationID {
+	overdue, err := settlements.Overdue()
+	if err != nil || len(overdue) != 1 || *overdue[0].ReservationID != res.ReservationID {
 		t.Fatalf("overdue = %v, %v; want reservation %d", overdue, err, res.ReservationID)
 	}
 }

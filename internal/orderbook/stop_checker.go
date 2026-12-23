@@ -83,6 +83,7 @@ func (e *Engine) CheckAndTriggerStops(listingID uint64) ([]model.Trade, error) {
 			AllOrNone:         order.AllOrNone,
 			AgentID:           order.AgentID,
 			BankOrderID:       order.BankOrderID,
+			Settles:           order.Settles,
 			Status:            "active",
 		}
 

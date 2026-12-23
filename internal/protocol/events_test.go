@@ -20,6 +20,9 @@ import (
 func hookServer(t *testing.T, hold chan struct{}) (url string, fills chan protocol.OrderFillWebhook) {
 	fills = make(chan protocol.OrderFillWebhook, 100)
 	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/protocol/receive-stock" {
+			return // the settlement of the fill, see order_settlement_test.go
+		}
 		if r.URL.Path != "/protocol/webhook/order-fill" {
 			t.Errorf("call to %s", r.URL.Path)
 		}
@@ -124,12 +127,13 @@ func TestFillsAreNotSentToInternalAddresses(t *testing.T) {
 	url, fills := hookServer(t, nil) // on this machine, which is not public
 
 	x.quote("ask", "100", 1)
-	if order := x.order(x.bank.APIKey, "buy", "100", 1, url); order.Status != "filled" {
-		t.Errorf("order = %s, want filled", order.Status)
+	order := x.order(x.bank.APIKey, "buy", "100", 1, url)
+	for range 2 { // the fill and the delivery
+		if err := receive(t, watch.results); !errors.Is(err, protocol.ErrAddressNotAllowed) {
+			t.Errorf("call ended with %v, want %v", err, protocol.ErrAddressNotAllowed)
+		}
 	}
-	if err := receive(t, watch.results); !errors.Is(err, protocol.ErrAddressNotAllowed) {
-		t.Errorf("call ended with %v, want %v", err, protocol.ErrAddressNotAllowed)
-	}
+	x.waitOrder(order.OrderID, "cancelled", 0) // it cannot be settled
 	if len(fills) != 0 {
 		t.Error("the internal address was called")
 	}

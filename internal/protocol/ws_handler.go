@@ -460,9 +460,8 @@ func (h *WSHandler) handleReceiveStock(wsConn *WSConnection, req *WSRequest) {
 		h.sendError(wsConn, req.ID, "validation_error", err.Error())
 		return
 	}
-	log.Printf("ws: received stock %s: %s x%d", params.Type, params.Ticker, params.Quantity)
-	h.acknowledge(wsConn, params.Type, params.ReservationID)
-	h.sendResult(wsConn, req.ID, SettlementResponse{Status: "accepted"})
+	answer, problem := h.provider.receiveStock(wsConn.bankID, &params)
+	h.send(wsConn, req.ID, answer, problem)
 }
 
 func (h *WSHandler) handleReceivePayment(wsConn *WSConnection, req *WSRequest) {
@@ -471,20 +470,8 @@ func (h *WSHandler) handleReceivePayment(wsConn *WSConnection, req *WSRequest) {
 		h.sendError(wsConn, req.ID, "validation_error", err.Error())
 		return
 	}
-	log.Printf("ws: received payment %s: %s %s", params.Type, params.Amount.String(), params.Currency)
-	h.acknowledge(wsConn, params.Type, params.ReservationID)
-	if err := h.provider.recordPayment(wsConn.bankID, &params); err != nil {
-		h.sendError(wsConn, req.ID, "payment_rejected", err.Error())
-		return
-	}
-	h.sendResult(wsConn, req.ID, SettlementResponse{Status: "accepted"})
-}
-
-// acknowledge stops the repetition of a reversal that the client confirms.
-func (h *WSHandler) acknowledge(wsConn *WSConnection, kind string, reservationID *uint64) {
-	if kind == messageReversal && reservationID != nil {
-		h.provider.settlements.ReversalReceived(wsConn.bankID, *reservationID)
-	}
+	answer, problem := h.provider.receivePayment(wsConn.bankID, &params)
+	h.send(wsConn, req.ID, answer, problem)
 }
 
 // --- Helpers ---

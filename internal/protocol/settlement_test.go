@@ -3,6 +3,7 @@ package protocol_test
 import (
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -27,7 +28,14 @@ func (x *exchange) confirm(direction string, qty int64, callbackURL string) *pro
 
 func (x *exchange) pay(res *protocol.ReserveResponse) error {
 	return protocol.NewClient(local, x.url, x.bank.APIKey).SendPayment(protocol.ReceivePaymentRequest{
-		ReservationID: &res.ReservationID, Amount: res.TotalCost, Currency: "USD", Type: "payment",
+		SettlementReference: forReservation(res.ReservationID), Amount: res.TotalCost, Currency: "USD", Type: "payment",
+	})
+}
+
+func (x *exchange) deliver(res *protocol.ReserveResponse) error {
+	return protocol.NewClient(local, x.url, x.bank.APIKey).DeliverStock(protocol.ReceiveStockRequest{
+		SettlementReference: forReservation(res.ReservationID), Ticker: "TST", Quantity: res.Quantity,
+		Price: res.Price, TotalCost: res.TotalCost, Type: "delivery",
 	})
 }
 
@@ -47,11 +55,18 @@ func TestRefusedSettlementIsReversed(t *testing.T) {
 			before := testutil.Books(t, x.db)
 			back := newCounterparty(t, http.StatusInternalServerError)
 			res := x.confirm(direction, 3, back.URL)
+			finish := x.pay
+			if direction == "sell" {
+				finish = x.deliver
+				if err := finish(res); err != nil {
+					t.Fatal(err)
+				}
+			}
 			x.waitSettlement(res.ReservationID, "settlement_failed")
 			x.wantBooks(before)
 			back.waitMessage(t, path, "reversal")
-			if err := x.pay(res); err == nil {
-				t.Error("payment for a failed settlement was accepted")
+			if err := finish(res); err == nil || !strings.Contains(err.Error(), "settlement_failed") {
+				t.Errorf("answer after the settlement failed: %v", err)
 			}
 			x.wantBooks(before)
 		})

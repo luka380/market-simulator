@@ -62,7 +62,7 @@ func TestRetentionDeletesOnlyWhatEndedLongAgo(t *testing.T) {
 	if err := m.svc.CancelOrder(m.bank.ID, m.buy("90", 1)); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.svc.Confirm(m.bank.ID, m.reserve("buy", 2).ReservationID); err != nil {
+	if err := m.confirm(m.bank.ID, m.reserve("buy", 2).ReservationID); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.svc.Cancel(m.bank.ID, m.reserve("buy", 1).ReservationID); err != nil {
@@ -128,10 +128,7 @@ func TestRetentionWaitsForAReversal(t *testing.T) {
 	seller := testutil.Agent(t, m.db, "0", m.listing.ID, 5)
 	m.quote(seller.ID, "ask", "100", 5)
 	id := m.reserve("buy", 5).ReservationID
-	if _, err := m.svc.StartSettlement(m.bank.ID, id, "http://client.invalid", time.Minute); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.svc.ReleaseSettlement(m.bank.ID, id); err != nil {
+	if _, err := m.svc.FailSettlement(m.startSettlement(id)); err != nil {
 		t.Fatal(err)
 	}
 	keeper := service.NewRetentionService(m.db, time.Hour)

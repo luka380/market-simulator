@@ -84,6 +84,7 @@ func newExchangeWith(t *testing.T, s settings) *exchange {
 	feed.Listen(engine)
 	marketSvc.OnReservationExpired(feed.ReservationExpired)
 	settlements := protocol.NewSettlementExecutor(marketSvc, repository.NewProtocolSettlementRepository(db), extRepo, manager, s.callbacks, s.timeout)
+	settlements.Listen(engine)
 	provider := protocol.NewProviderHandler(listingRepo, stockRepo, exchangeRepo, ob, historySvc, marketSvc, settlements)
 
 	router := handler.SetupRouter(handler.NewBankHandler(bankRepo),
@@ -181,6 +182,10 @@ func (c *counterparty) received(t *testing.T, path string, into any) {
 	}
 }
 
+func forReservation(id uint64) protocol.SettlementReference {
+	return protocol.SettlementReference{ReservationID: &id}
+}
+
 func TestBuySettlementDeliversStockAndWaitsForPayment(t *testing.T) {
 	x := newExchange(t)
 	x.quote("ask", "100", 3)
@@ -205,7 +210,7 @@ func TestBuySettlementDeliversStockAndWaitsForPayment(t *testing.T) {
 
 	pay := func(key, amount string) error {
 		return protocol.NewClient(local, x.url, key).SendPayment(protocol.ReceivePaymentRequest{
-			ReservationID: &res.ReservationID, Amount: testutil.Dec(amount), Currency: "USD", Type: "payment",
+			SettlementReference: forReservation(res.ReservationID), Amount: testutil.Dec(amount), Currency: "USD", Type: "payment",
 		})
 	}
 	if err := pay(testutil.Bank(t, x.db, "stranger").APIKey, "704"); err == nil {
@@ -224,7 +229,7 @@ func TestBuySettlementDeliversStockAndWaitsForPayment(t *testing.T) {
 	}
 }
 
-func TestSellSettlementPaysTheClient(t *testing.T) {
+func TestSellerDeliversBeforeItIsPaid(t *testing.T) {
 	x := newExchange(t)
 	x.quote("bid", "99", 5)
 	back := newCounterparty(t, http.StatusOK)
@@ -236,7 +241,26 @@ func TestSellSettlementPaysTheClient(t *testing.T) {
 	if err := client.Confirm(res.ReservationID, back.URL); err != nil {
 		t.Fatal(err)
 	}
+	stock := protocol.ReceiveStockRequest{SettlementReference: forReservation(res.ReservationID),
+		Ticker: "TST", Quantity: 4, Price: testutil.Dec("99"), TotalCost: testutil.Dec("495"), Type: "delivery"}
+	if err := client.DeliverStock(stock); err == nil {
+		t.Error("too little stock was accepted")
+	}
+	stock.Quantity = 5
+	if err := protocol.NewClient(local, x.url, testutil.Bank(t, x.db, "stranger").APIKey).DeliverStock(stock); err == nil {
+		t.Error("another bank settled the reservation")
+	}
+	x.waitSettlement(res.ReservationID, "confirming")
+	if back.calls() != 0 {
+		t.Error("the client was paid before it delivered")
+	}
+	if err := client.DeliverStock(stock); err != nil {
+		t.Fatal(err)
+	}
 	x.waitSettlement(res.ReservationID, "settled")
+	if err := client.DeliverStock(stock); err == nil {
+		t.Error("the same stock was accepted twice")
+	}
 	var payment protocol.ReceivePaymentRequest
 	back.received(t, "/receive-payment", &payment)
 	testutil.WantDecimal(t, "payment", payment.Amount, "495")
@@ -267,7 +291,7 @@ func TestPublicCallbackCannotSettle(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := protocol.NewClient(local, x.root+"/protocol", "").SendPayment(protocol.ReceivePaymentRequest{
-		ReservationID: &id, Amount: testutil.Dec("1"), Currency: "USD", Type: "payment"})
+		SettlementReference: forReservation(id), Amount: testutil.Dec("1"), Currency: "USD", Type: "payment"})
 	if err != nil {
 		t.Fatal(err)
 	}

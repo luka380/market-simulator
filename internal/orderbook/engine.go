@@ -28,10 +28,14 @@ type Engine struct {
 	locks       sync.Map // map[uint64]*sync.Mutex — per-listing locks
 
 	// Listeners, called after a change is committed. See events.go.
-	onTrade          func(model.Trade)
-	onBookChange     func(listingID uint64, changes []BookChange)
-	onOrderCancelled func(model.BankOrder)
-	onPriceChange    func([]model.Listing)
+	onTrade       func(model.Trade)
+	onBookChange  func(listingID uint64, changes []BookChange)
+	onOrderStatus func(model.BankOrder)
+	onPriceChange func([]model.Listing)
+
+	// For orders whose fills are settled with a bank. See settlement.go.
+	settlementTimeout time.Duration
+	onSettlement      func([]model.ProtocolSettlement)
 }
 
 // priceScale is the number of decimals stored for prices (numeric(18,8)).
@@ -163,7 +167,8 @@ func PlanFills(resting []model.OrderBookEntry, quantity int64) (fills []Fill, fi
 // the agent's cash and units, and records the fill on a bank's order. Orders
 // belong either to an agent or to a bank; banks keep their own accounts. The
 // counterparty is the order on the other side, or nil for a client without one.
-func (e *Engine) SettleFill(tx *gorm.DB, entry, counterparty *model.OrderBookEntry, trade *model.Trade) error {
+// A trade that is still to be settled keeps what the agent receives locked.
+func (e *Engine) SettleFill(tx *gorm.DB, entry, counterparty *model.OrderBookEntry, trade *model.Trade, settling bool) error {
 	entry.RemainingQuantity -= trade.Quantity
 	if entry.RemainingQuantity <= 0 {
 		entry.Status = "filled"
@@ -184,18 +189,29 @@ func (e *Engine) SettleFill(tx *gorm.DB, entry, counterparty *model.OrderBookEnt
 	}
 	isMarket := entry.OrderType == "market"
 	if entry.Direction == "ask" {
-		return e.settleAgentSellFill(tx, *entry.AgentID, entry.ListingID, trade.Price, trade.Quantity, isMarket)
+		if err := e.settleAgentSellFill(tx, *entry.AgentID, entry.ListingID, trade.Price, trade.Quantity, isMarket); err != nil || !settling {
+			return err
+		}
+		return e.agentRepo.LockCash(tx, *entry.AgentID, value(trade))
 	}
 	if err := e.settleAgentBuyFill(tx, *entry.AgentID, trade.Price, trade.Quantity, isMarket, entry.Price); err != nil {
 		return err
 	}
-	return e.upsertAgentHoldingInTx(tx, *entry.AgentID, entry.ListingID, trade.Quantity, trade.Price)
+	if err := e.upsertAgentHoldingInTx(tx, *entry.AgentID, entry.ListingID, trade.Quantity, trade.Price); err != nil || !settling {
+		return err
+	}
+	return e.agentRepo.LockHolding(tx, *entry.AgentID, entry.ListingID, trade.Quantity)
+}
+
+// value returns what a trade costs.
+func value(trade *model.Trade) decimal.Decimal {
+	return trade.Price.Mul(decimal.NewFromInt(trade.Quantity))
 }
 
 // recordExchangeWithOutside notes what a trade between an agent and a client
 // brought into the simulated market and what it took out.
 func recordExchangeWithOutside(tx *gorm.DB, agentSide string, trade *model.Trade) error {
-	units, cash := trade.Quantity, trade.Price.Mul(decimal.NewFromInt(trade.Quantity))
+	units, cash := trade.Quantity, value(trade)
 	if agentSide == "ask" {
 		units = -units
 	} else {
@@ -219,13 +235,15 @@ func recordBankFill(tx *gorm.DB, bankOrderID uint64, trade *model.Trade) error {
 		TradeID:     trade.ID,
 		Price:       trade.Price,
 		Quantity:    trade.Quantity,
-		TotalCost:   trade.Price.Mul(decimal.NewFromInt(trade.Quantity)),
+		TotalCost:   value(trade),
 		FilledAt:    trade.ExecutedAt,
 	}).Error; err != nil {
 		return fmt.Errorf("record bank fill: %w", err)
 	}
 	order.FilledQuantity += trade.Quantity
-	order.Status = "partial"
+	if order.Status != "cancelled" { // else only a reserved part was left of it
+		order.Status = "partial"
+	}
 	if order.FilledQuantity >= order.Quantity {
 		order.Status = "filled"
 	}
@@ -248,6 +266,7 @@ func (e *Engine) SubmitOrder(entry *model.OrderBookEntry) (*model.OrderBookEntry
 // submitLocked is SubmitOrder for callers that hold the listing's lock.
 func (e *Engine) submitLocked(entry *model.OrderBookEntry) (*model.OrderBookEntry, []model.Trade, error) {
 	var trades []model.Trade
+	var settlements []model.ProtocolSettlement
 	book := e.NewBookChanges()
 	err := e.db.Transaction(func(tx *gorm.DB) error {
 		isMarketOrder := entry.OrderType == "market"
@@ -303,6 +322,10 @@ func (e *Engine) submitLocked(entry *model.OrderBookEntry) (*model.OrderBookEntr
 			fills = nil // cannot fill completely: rests on the book
 		}
 
+		// The fills of an all-or-none order stand or fall together.
+		var legs []Leg
+		groupSettles := entry.AllOrNone && slices.ContainsFunc(fills, func(f Fill) bool { return e.Settles(f.Entry) })
+
 		for _, f := range fills {
 			// Price-time priority: the resting order sets the price. A resting
 			// market order has none, so it trades at the incoming limit.
@@ -334,16 +357,31 @@ func (e *Engine) submitLocked(entry *model.OrderBookEntry) (*model.OrderBookEntr
 			if err := tx.Create(&trade).Error; err != nil {
 				return err
 			}
-			trades = append(trades, trade)
-
-			if err := e.SettleFill(tx, entry, f.Entry, &trade); err != nil {
+			settling := e.Settles(entry) || e.Settles(f.Entry) || groupSettles
+			if err := e.SettleFill(tx, entry, f.Entry, &trade, settling); err != nil {
 				return err
 			}
 			book.Before(f.Entry)
-			if err := e.SettleFill(tx, f.Entry, entry, &trade); err != nil {
+			if err := e.SettleFill(tx, f.Entry, entry, &trade, settling); err != nil {
 				return err
 			}
 			book.After(f.Entry)
+			trades = append(trades, trade)
+			if !settling {
+				continue
+			}
+			legs = append(legs, Leg{Trade: trade, Entries: []*model.OrderBookEntry{entry, f.Entry}})
+		}
+		for len(legs) > 0 {
+			together := 1
+			if entry.AllOrNone {
+				together = len(legs)
+			}
+			opened, err := e.OpenSettlements(tx, 0, legs[:together])
+			if err != nil {
+				return err
+			}
+			settlements, legs = append(settlements, opened...), legs[together:]
 		}
 
 		if entry.AgentID != nil && isMarketOrder && entry.RemainingQuantity > 0 {
@@ -360,6 +398,7 @@ func (e *Engine) submitLocked(entry *model.OrderBookEntry) (*model.OrderBookEntr
 	book.After(entry)
 	e.PublishTrades(trades)
 	book.Publish(entry.ListingID)
+	e.PublishSettlements(settlements)
 	return entry, trades, nil
 }
 
@@ -454,11 +493,20 @@ func (e *Engine) UpdateListingPrice(listingID uint64, tradePrice decimal.Decimal
 		listing.Change = listing.Price.Sub(listing.PreviousClose)
 		listing.Volume += tradeVolume
 		listing.LastRefresh = time.Now()
-		if err = e.listingRepo.Save(listing); !errors.Is(err, repository.ErrStaleRecord) {
+		if err = e.listingRepo.Save(listing); err == nil && listing.SecurityType == "option" {
+			return e.addOpenInterest(e.db, listing.SecurityID, tradeVolume)
+		}
+		if !errors.Is(err, repository.ErrStaleRecord) {
 			return err
 		}
 	}
 	return err
+}
+
+// addOpenInterest counts the contracts of an option that were bought.
+func (e *Engine) addOpenInterest(tx *gorm.DB, optionID uint64, contracts int64) error {
+	return tx.Model(&model.Option{}).Where("id = ?", optionID).
+		UpdateColumn("open_interest", gorm.Expr("open_interest + ?", contracts)).Error
 }
 
 // UnlockAgentOrder releases the cash or units locked behind the open part of an

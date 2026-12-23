@@ -9,6 +9,7 @@ import (
 
 	"github.com/market-simulator/internal/middleware"
 	"github.com/market-simulator/internal/model"
+	"github.com/market-simulator/internal/repository"
 	"github.com/market-simulator/internal/service"
 )
 
@@ -208,18 +209,40 @@ func (h *ProviderHandler) confirm(bankID, reservationID uint64, callbackURL stri
 	return gin.H{"status": "confirmed", "settlement": "in_progress"}, nil
 }
 
-// recordPayment books a client's payment for a reservation it confirmed.
-func (h *ProviderHandler) recordPayment(bankID uint64, req *ReceivePaymentRequest) error {
-	if req.Type != "payment" || (req.ReservationID == nil && req.OrderID != nil) {
-		return nil // reversals and standing orders are only acknowledged
+// receivePayment takes a client's payment for stock it bought, or its answer to a
+// reversal of a sale.
+func (h *ProviderHandler) receivePayment(bankID uint64, req *ReceivePaymentRequest) (*SettlementResponse, *apiError) {
+	switch req.Type {
+	case messagePayment:
+		return settlementAnswer(h.settlements.RecordPayment(bankID, req), "payment_rejected")
+	case messageReversal:
+		h.settlements.ReversalReceived(bankID, req.SettlementReference)
+		return settlementAnswer(nil, "")
 	}
-	if req.ReservationID == nil {
-		return errors.New("reservation_id is required, it says what is being paid")
+	return nil, invalid("type must be 'payment' or 'reversal'")
+}
+
+// receiveStock takes the stock that a client sells, or its answer to a reversal
+// of a purchase.
+func (h *ProviderHandler) receiveStock(bankID uint64, req *ReceiveStockRequest) (*SettlementResponse, *apiError) {
+	switch req.Type {
+	case messageDelivery:
+		return settlementAnswer(h.settlements.RecordStock(bankID, req), "delivery_rejected")
+	case messageReversal:
+		h.settlements.ReversalReceived(bankID, req.SettlementReference)
+		return settlementAnswer(nil, "")
 	}
-	if _, _, err := h.marketSvc.GetReservation(bankID, *req.ReservationID); err != nil {
-		return err
+	return nil, invalid("type must be 'delivery' or 'reversal'")
+}
+
+func settlementAnswer(err error, refused string) (*SettlementResponse, *apiError) {
+	if errors.Is(err, ErrSettlementFailed) || errors.Is(err, repository.ErrSettlementEnded) {
+		return nil, &apiError{http.StatusBadGateway, "settlement_failed", err.Error()}
 	}
-	return h.settlements.RecordPayment(bankID, *req.ReservationID, req.Amount)
+	if err != nil {
+		return nil, &apiError{http.StatusBadRequest, refused, err.Error()}
+	}
+	return &SettlementResponse{Status: "accepted"}, nil
 }
 
 func (h *ProviderHandler) placeOrder(bankID, exchangeID uint64, req OrderRequest) (*OrderResponse, *apiError) {

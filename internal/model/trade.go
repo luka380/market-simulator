@@ -17,4 +17,9 @@ type Trade struct {
 	Price       decimal.Decimal `gorm:"type:numeric(18,8);not null" json:"price"`
 	Quantity    int64           `gorm:"not null" json:"quantity"`
 	ExecutedAt  time.Time       `gorm:"not null" json:"executed_at"`
+	// SettlementGroup is the GroupID of the settlements that decide whether the
+	// trade stands. It is zero for a trade that was final at once.
+	SettlementGroup uint64 `gorm:"not null;default:0;index" json:"-"`
+	// ReversalOf names the trade that this one undoes after a failed settlement.
+	ReversalOf *uint64 `json:"reversal_of,omitempty"`
 }

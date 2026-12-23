@@ -67,14 +67,7 @@ func (r *BankOrderRepository) ListByBank(bankID uint64, filters BankOrderFilters
 }
 
 func (r *BankOrderRepository) Update(order *model.BankOrder) error {
-	result := r.db.Save(order)
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
+	return SaveVersioned(r.db, order)
 }
 
 func (r *BankOrderRepository) CreateFill(fill *model.BankOrderFill) error {

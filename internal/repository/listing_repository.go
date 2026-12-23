@@ -66,7 +66,7 @@ func (r *ListingRepository) UpdatePrice(listing *model.Listing, price, high, low
 	listing.Low = low
 	listing.Change = change
 	listing.Volume = volume
-	return r.db.Save(listing).Error
+	return SaveVersioned(r.db, listing)
 }
 
 func (r *ListingRepository) ListBySecurityID(securityID uint64, securityType string) ([]model.Listing, error) {

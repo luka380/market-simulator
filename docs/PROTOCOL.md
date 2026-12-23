@@ -39,6 +39,10 @@ Requests without a valid key receive `401 Unauthorized`.
 
 ## 3. Protocol Endpoints
 
+**Tickers.** Currency pairs are listed with a slash, for example `EUR/USD`. Requests may leave it out: `EURUSD` is the same.
+
+**Limits.** One order or reservation may be for at most 1,000,000 units. Prices are from 0.00000001 to 1,000,000 and are rounded to 8 decimal places. `limit_value` times `quantity` may be at most 1,000,000,000. Anything beyond is answered with `validation_error`.
+
 ### 3.1 Market Data (Read-Only)
 
 #### List Stocks
@@ -116,7 +120,7 @@ Returns all listings on the exchange, optionally filtered.
 GET /exchanges/:exchange_id/protocol/listings/:listing_id/orderbook
 ```
 
-Returns aggregated bid/ask levels for a listing, best price first.
+Returns aggregated bid/ask levels for a listing, best price first. The best bid is always below the best ask. All-or-none orders are not included, because smaller orders cannot trade with them.
 
 | Parameter | Type | In    | Description                              | Default |
 |-----------|------|-------|------------------------------------------|---------|
@@ -153,6 +157,8 @@ GET /exchanges/:exchange_id/protocol/listings/:listing_id/history
 | `interval` | string | query | Candle interval: 1m, 5m, 15m, 1h, 4h, 1d | 1h    |
 | `from`     | string | query | Start time (RFC3339)                 | 30 days ago |
 | `to`       | string | query | End time (RFC3339)                   | now         |
+
+`timestamp` is the beginning of a candle. Candles begin at whole intervals of the clock in UTC, for example at every full hour, and the answer contains every candle that overlaps the time from `from` to `to`. Only the candle that is still running changes from one request to the next. Intervals under one hour in which nothing changed can be missing; the price is then the last `close`.
 
 **Response:**
 ```json
@@ -197,7 +203,7 @@ Atomically matches against the order book and temporarily locks the matched entr
 |-------------|--------|----------|----------------------------|
 | `ticker`    | string | yes      | Ticker of any listing on this exchange: a stock, future, option or currency pair |
 | `direction` | string | yes      | `buy` or `sell`            |
-| `quantity`  | int    | yes      | Number of units (positive) |
+| `quantity`  | int    | yes      | Number of units, 1 to 1,000,000 |
 
 **Response:**
 ```json
@@ -224,7 +230,7 @@ The two deltas say what the client's own books change by.
 
 `price` is the average price per unit, `total_cost` the exact amount to pay. If the book does not hold enough units, the answer is `409` with the code `insufficient_quantity` and nothing is reserved.
 
-Reservations expire automatically after the configured TTL (`RESERVATION_TTL_SECONDS`, default 30 seconds). Expired reservations release all locked order book entries.
+Reservations expire automatically after the configured TTL (`RESERVATION_TTL_SECONDS`, default 30 seconds). Expired reservations release all locked order book entries. If the answer to this request is lost, simply reserve again.
 
 #### Get Reservation
 
@@ -333,7 +339,8 @@ POST /exchanges/:exchange_id/protocol/orders
   "limit_value": "175.00",
   "stop_value": null,
   "all_or_none": false,
-  "callback_url": "https://my-exchange.example.com/protocol"
+  "callback_url": "https://my-exchange.example.com/protocol",
+  "client_reference": "order-2026-0815"
 }
 ```
 
@@ -342,17 +349,21 @@ POST /exchanges/:exchange_id/protocol/orders
 | `ticker`       | string  | yes                              | Ticker of any listing on this exchange   |
 | `direction`    | string  | yes                              | `buy` or `sell`                          |
 | `order_type`   | string  | yes                              | `market`, `limit`, `stop`, `stop_limit`  |
-| `quantity`     | int     | yes                              | Number of units (positive)               |
+| `quantity`     | int     | yes                              | Number of units, 1 to 1,000,000          |
 | `limit_value`  | decimal | yes for `limit`, `stop_limit`    | Limit price                              |
 | `stop_value`   | decimal | yes for `stop`, `stop_limit`     | Stop trigger price                       |
 | `all_or_none`  | bool    | no                               | Fill entirely or not at all              |
 | `callback_url` | string  | no                               | If set, every fill is reported there (see [Order Fill Webhook](#order-fill-webhook)) and settled (see section 4). The rules for `callback_url` in section 3.2 apply |
+| `client_reference` | string | no                            | Your own name for the order, at most 64 characters, see below |
+
+**Sending an order again.** If the answer to an order is lost, you cannot know whether it was placed. With a `client_reference` you can send the same request again: a bank has only one order with a reference, on all exchanges together. If it exists, it is returned in its present state with `200 OK` instead of `201 Created`. If the reference belongs to an order with other values, the answer is `409` with the code `reference_conflict`. A request that was refused does not use up its reference. A reference is free again when its order is deleted, see [Get Order](#get-order).
 
 **Response:** `201 Created`
 ```json
 {
   "data": {
     "order_id": 1,
+    "client_reference": "order-2026-0815",
     "status": "active",
     "direction": "buy",
     "order_type": "limit",
@@ -369,6 +380,20 @@ POST /exchanges/:exchange_id/protocol/orders
   }
 }
 ```
+
+#### List Orders
+
+```
+GET /exchanges/:exchange_id/protocol/orders
+```
+
+Returns the client's own orders on this exchange, newest first, each in the form of the answer above, and `pagination` with `page`, `per_page` and `total`.
+
+| Parameter          | Type   | In    | Description                                     | Default |
+|--------------------|--------|-------|-------------------------------------------------|---------|
+| `status`           | string | query | `active`, `partial`, `filled` or `cancelled`    | all     |
+| `client_reference` | string | query | The order with this reference                   | all     |
+| `page`, `per_page` | int    | query | Which page, and orders per page (at most 500)   | 1, 20   |
 
 #### Get Order
 
@@ -570,6 +595,7 @@ All errors follow the standard envelope:
 | `settlement_failed` | 502         | The settlement has failed and was undone       |
 | `cancel_failed`     | 400         | Reservation or order could not be cancelled    |
 | `order_failed`      | 400         | Order could not be placed                      |
+| `reference_conflict` | 409        | The `client_reference` belongs to another order |
 | `unauthorized`      | 401         | Missing or invalid X-Protocol-Key              |
 | `rate_limited`      | 429         | Too many requests; wait as long as `Retry-After` says |
 | `internal_error`    | 500         | Server-side error                              |
@@ -664,7 +690,7 @@ Where `:exchange_id` is the ID of the simulated exchange to connect to.
 
 ### 7.2 Authentication
 
-The **first message** sent after connecting must be an `authenticate` request. All subsequent messages before authentication is confirmed are rejected with `{"error": {"code": "unauthorized", ...}}`.
+The **first message** sent after connecting must be an `authenticate` request. All subsequent messages before authentication is confirmed are rejected with `{"error": {"code": "unauthorized", ...}}`. A wrong key gets the same error, and then the connection is closed.
 
 ```json
 {"id": 1, "method": "authenticate", "params": {"protocol_key": "ms_<64_hex_characters>"}}
@@ -731,7 +757,8 @@ There are three message types on the wire:
 | `get_reservation`      | C → S     | `reservation_id`                                                                          | Retrieve reservation status and matches          |
 | `confirm_reservation`  | C → S     | `reservation_id`, `callback_url` _(optional)_                                             | Commit a pending reservation; triggers settlement|
 | `cancel_reservation`   | C → S     | `reservation_id`                                                                          | Release locked entries back to the book          |
-| `place_order`          | C → S     | `ticker`, `direction`, `order_type`, `quantity`, `limit_value`, `stop_value`, `all_or_none`, `callback_url` | Place a standing order on the book             |
+| `place_order`          | C → S     | `ticker`, `direction`, `order_type`, `quantity`, `limit_value`, `stop_value`, `all_or_none`, `callback_url`, `client_reference` | Place a standing order on the book             |
+| `list_orders`          | C → S     | `status`, `client_reference`, `page`, `per_page` _(all optional)_                         | List the bank's own orders, newest first        |
 | `get_order`            | C → S     | `order_id`                                                                                | Get order status and fills                       |
 | `cancel_order`         | C → S     | `order_id`                                                                                | Cancel an active order                           |
 | `receive_stock`        | C → S     | as in [Receive Stock](#receive-stock)                                                     | Deliver stock that the client sells, or accept a reversal |
@@ -767,6 +794,8 @@ Use `subscribe` and `unsubscribe` to control which market-data events are delive
 
 - **Subscription-gated events** (`price_update`, `trade`, `orderbook_update`): only sent when the connection has an active subscription for the relevant channel and ticker.
 - **Automatic events** (all others): delivered to all authenticated connections belonging to the affected bank — no subscription needed.
+
+Both lists are required. Any other channel is answered with `validation_error`, and a ticker that is not traded on this exchange with `not_found`; then nothing is subscribed.
 
 To subscribe to all tickers use the wildcard `"*"`:
 
@@ -829,9 +858,9 @@ If the bank is **not connected** via WebSocket, the provider calls the `callback
 
 The operator can let simulated agents trade on external exchanges with `POST /api/admin/agent-external-trading`, separately for buying and selling. The exchanges come from `POST /api/exchanges/register-external` and `POST /api/admin/exchanges/add-external`. An external exchange has to offer the endpoints of section 3 below its `base_url`, or the methods of section 7 at its `websocket_url`. If both are given, the WebSocket is preferred and REST is used while it cannot be reached.
 
-In every tick about 5 % of the agents visit one of the exchanges. Each loads the stocks and decides with the strategy of its archetype. A market order becomes a reservation that the agent confirms at once, unless the price is more than 5 % worse than the listed one. A limit order is placed with `POST /orders` and cancelled after `AGENT_ORDER_TTL_SECONDS`.
+In every tick about 5 % of the agents visit one of the exchanges. Each loads the stocks and decides with the strategy of its archetype. A market order becomes a reservation that the agent confirms at once, unless the price is more than 5 % worse than the listed one. A limit order is placed with `POST /orders` and a `client_reference`, and cancelled after `AGENT_ORDER_TTL_SECONDS`.
 
-The agent's cash, or the units it sells, stay locked until the exchange reports that the settlement is complete. Agents sell on an external exchange only what they bought there. If an answer is lost, the simulator asks for the state of the reservation or order before it repeats anything, also after a restart. If an exchange does not answer for 24 hours, the trade is given up and the lock released.
+The agent's cash, or the units it sells, stay locked until the exchange reports that the settlement is complete. Agents sell on an external exchange only what they bought there. If an answer is lost, the simulator asks for the state of the reservation or order before it repeats anything, also after a restart. An order without an answer is searched with `GET /orders?client_reference=...` after a minute; if it is not there, the lock is released. If an exchange does not answer for 24 hours, the trade is given up and the lock released.
 
 ### Callback addresses
 

@@ -8,7 +8,7 @@ It was built for a university project in which student teams each wrote a bankin
 
 - Order matching with price-time priority: market, limit, stop, stop-limit and all-or-none orders, with partial fills
 - Four kinds of trading agents, each with its own strategy, limited by the cash and units they own
-- 200 invented companies plus futures, currency pairs and options: 7,886 listings with the default settings
+- 200 invented companies plus futures, currency pairs and options: 7,894 listings with the default settings
 - Two-step trading for banks: reserve a price, then confirm or cancel, followed by a settlement between the two systems that is undone on both sides if it fails
 - Agents that trade on other exchanges with the same protocol, for example on a second simulator
 - Trading days, expiring futures and options, and a market clock that can run faster than real time
@@ -145,15 +145,17 @@ Each tick, about a fifth of the agents look at the market and place orders:
 
 The simulator moves a hidden fair value for every security: a random walk for stocks, commodities and currencies, the term of the contract for futures, and Black-Scholes for options. Market makers quote around it. The price that everyone sees is the middle between the best buy and sell order, so any order that changes the book can move it.
 
-An order is matched against the best price on the other side, and among equal prices against the oldest order. The trade happens at the price of the order that was already waiting. In one database transaction the engine stores the trade, moves cash and units, releases what was locked and updates the listing. Then the feed announces it.
+An order is matched against the best price on the other side, and among equal prices against the oldest order. The trade happens at the price of the order that was already waiting. In one database transaction the engine stores the trade, moves cash and units and releases what was locked. Right after it, the listing gets its new price and volume and the feed announces the trade.
+
+An agent never trades with itself. If its new order would meet an older one of its own, the older one is cancelled. Orders that come back to the book, because a reservation ended or a settlement failed, are matched again. The best buy price in a book is therefore always below the best sell price.
 
 Agents cannot spend cash or sell units they do not have: a limit order locks its cost or its units until it is filled or cancelled. Trades between agents therefore never create or destroy money. Banks are the exception, because their accounts live in their own systems. `GET /api/admin/conservation-check` compares the agents' cash and units with what should be there.
 
-Agents with much cash buy more and those with little sell more. The rule used to work the other way round. In 1200 ticks with 60 agents, averaged over four seeds, the distance of the agents' cash from the average of their kind (root mean square, as a part of that average) went from 0.439 to 0.440 with the old rule, 0.438 without any and 0.435 with the corrected one. That was before prices drifted. Now the distance grows in either case, but less with the rule: in 800 ticks from 0.435 to 0.536 instead of 0.557.
+Agents with much cash buy more and those with little sell more. This slows down the drift of the cash towards a few agents, but does not stop it.
 
 ### Market time
 
-Trading days, expiry dates and opening hours follow the market clock. It starts with the real time and runs `MARKET_CLOCK_SPEED` times as fast; with 1440 a day lasts one minute. It never runs backwards, and after a restart it goes on from where it was. At midnight UTC of this clock the daily volume, high and low start again and the day's prices are stored. Futures and options that reach their settlement date are closed: open orders are cancelled, agents are paid the value in cash, and a new contract of the same kind is listed. Timeouts of reservations, settlements and orders always use real time.
+Trading days, expiry dates and opening hours follow the market clock. It starts with the real time and runs `MARKET_CLOCK_SPEED` times as fast; with 1440 a day lasts one minute. It never runs backwards, and after a restart it goes on from where it was. At midnight UTC of this clock the daily volume, high and low start again and the day's prices are stored. Futures and options that reach their settlement date roll over: open orders are cancelled, a new contract of the same kind is listed, and the agents hold the same number of units of the new one. No cash is paid, so the totals of cash and units stay as they are. A bank keeps its own books and has to do the same with what it holds; the old listing then has an `expired_at` and cannot be traded. Timeouts of reservations, settlements and orders always use real time.
 
 With `EXCHANGE_HOURS_ENABLED` agents trade on an exchange only from Monday to Friday during its local opening hours, and currency pairs around the clock on those days. Without it everything is traded all the time. Clients can always place orders.
 
@@ -168,7 +170,7 @@ Full reference: [REST API](docs/REST_API.md) and [exchange protocol](docs/PROTOC
 | `GET /api/market/listings/:id/history?interval=1h` | Candles from 1 minute to 1 day |
 | `GET /exchanges/:id/protocol/listings/:listing_id/orderbook` | Order book |
 | `POST /exchanges/:id/protocol/reserve`, then `/reserve/:id/confirm` or `/cancel` | Two-step trading, see below |
-| `POST`, `GET`, `DELETE /exchanges/:id/protocol/orders` | Orders that wait in the book |
+| `POST`, `GET`, `DELETE /exchanges/:id/protocol/orders` | Orders that wait in the book, and the list of your own |
 | `WS /exchanges/:id/protocol/ws` | All protocol calls plus live events |
 | `/api/admin/...` | Speed, opening hours, statistics; needs `X-Admin-Key` |
 
@@ -284,7 +286,8 @@ TEST_POSTGRES_DSN="host=localhost port=5450 user=simulator password=$(sed -n 's/
 - **One lock per listing.** Orders for the same listing are matched one after another, orders for different listings at the same time. This is simple and keeps price-time priority, but it works only while a single copy of the service runs.
 - **The order book lives in PostgreSQL**, not in memory. Every trade is saved before anyone hears of it, and a restart continues where the market stopped. An in-memory book would be much faster.
 - **No trade before payment.** A confirmed reservation keeps its orders locked until stock and money have changed hands, so a failed settlement only has to unlock them. An order in the book trades at once; what agents receive from it stays locked until the settlement ends, so it can always be taken back.
-- **Everything between systems can be repeated.** Every message has a number and is booked once, however often it arrives. After a lost answer or a restart the simulator asks for the state before it acts again.
+- **A lost answer does no harm.** Settlement messages have a number and are booked once, however often they arrive. An order with a `client_reference` is placed once, however often it is sent. A reservation has no such reference; if its answer is lost, it ends by itself after 30 seconds. As a client, the simulator asks for the state before it acts again.
+- **Order sizes have limits**: 1,000,000 units, a price of 1,000,000 and a value of 1,000,000,000. They are far below what the columns hold, so sums over many orders fit too.
 - **The cache may fail.** It is filled from PostgreSQL and emptied on every change. Without it everything works, only slower.
 - **Addresses from clients are checked when connecting**, after the name was looked up, so a DNS entry that points to an internal address does not get past the check.
 - **Decimals for money** (`numeric` columns and `shopspring/decimal`), never floating point. Only the price history uses floats.

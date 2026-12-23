@@ -1,6 +1,6 @@
 # Market Simulator REST API
 
-> **Note:** Trading endpoints (reserve/confirm, orders) have moved to the Protocol API at `/exchanges/:exchange_id/protocol/...`. This document covers the read-only Data API and admin endpoints. See `docs/PROTOCOL.md` for the trading protocol specification.
+This document describes the market data and the admin endpoints. Trading (reservations and orders) is described in [PROTOCOL.md](PROTOCOL.md).
 
 > **WebSocket Support:** The DEP protocol also supports WebSocket as an alternative transport at `ws://host/exchanges/:exchange_id/protocol/ws`. See `docs/PROTOCOL.md` for details.
 
@@ -476,7 +476,7 @@ GET /api/market/forex
   "data": [
     {
       "id": 1,
-      "ticker": "EURUSD",
+      "ticker": "EUR/USD",
       "name": "Euro / US Dollar",
       "base_currency": "EUR",
       "quote_currency": "USD",
@@ -499,7 +499,7 @@ GET /api/market/forex/:ticker
 
 | Parameter | Type   | In   | Description                |
 |-----------|--------|------|----------------------------|
-| `ticker`  | string | path | Forex pair (e.g. EURUSD)   |
+| `ticker`  | string | path | Currency pair without the slash, e.g. `EURUSD`; `EUR%2FUSD` works too |
 
 ---
 
@@ -591,7 +591,7 @@ GET /api/market/listings/:id
 |-----------|------|------|-------------|
 | `id`      | uint | path | Listing ID  |
 
-The listing of an expired contract has the field `expired_at`. It cannot be traded and is in no list any more, but this call still returns it.
+The listing of an expired contract has the field `expired_at`. It cannot be traded and is in no list any more, but this call still returns it. When a contract expires, a new one of the same kind is listed and the simulated agents hold the same number of units of it. No cash is paid.
 
 ### Get Daily Price History
 
@@ -642,6 +642,8 @@ Returns OHLCV candle data from InfluxDB. All times are market time, which differ
 | `interval` | string | query | Candle interval: 1m, 5m, 15m, 1h, 4h, 1d | 1h          |
 | `from`     | string | query | Start time (RFC3339)                             | 30 days ago |
 | `to`       | string | query | End time (RFC3339)                               | now         |
+
+Candles begin at whole intervals of the clock in UTC, for example at every full hour. The answer contains every candle that overlaps the time from `from` to `to`; only the one that is still running changes from one request to the next. Intervals under one hour in which nothing changed can be missing; the price is then the last `close`.
 
 **Response:**
 ```json

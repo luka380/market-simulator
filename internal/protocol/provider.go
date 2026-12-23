@@ -306,6 +306,13 @@ func (h *ProviderHandler) placeOrder(bankID, exchangeID uint64, req OrderRequest
 	}
 	listing, problem := h.tradable(exchangeID, req.Ticker)
 	if problem != nil {
+		// The contract may have expired since the bank placed this order.
+		if req.ClientReference != "" {
+			known, _, _ := h.orders(bankID, exchangeID, repository.BankOrderFilters{ClientReference: req.ClientReference}, 1, 1)
+			if len(known) == 1 && known[0].Ticker == req.Ticker && known[0].Direction == req.Direction && known[0].Quantity == req.Quantity {
+				return known[0], true, nil
+			}
+		}
 		return nil, false, problem
 	}
 	result, repeated, err := h.marketSvc.PlaceOrder(bankID, service.PlaceOrderRequest{

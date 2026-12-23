@@ -7,7 +7,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/market-simulator/internal/model"
 	"github.com/market-simulator/internal/protocol"
 	"github.com/market-simulator/internal/testutil"
 )
@@ -42,6 +44,17 @@ func TestRepeatedOrderIsPlacedOnce(t *testing.T) {
 	if code, placed := x.place(other, fmt.Sprintf(order, 6)); code != http.StatusCreated || placed.Quantity != 6 {
 		t.Errorf("the reference of another bank: %d %+v", code, placed)
 	}
+	// The answer stays the same when the contract behind the ticker has expired.
+	if err := x.db.Model(&model.Listing{}).Where("id = ?", x.listing.ID).UpdateColumn("expired_at", time.Now()).Error; err != nil {
+		t.Fatal(err)
+	}
+	if code, placed := x.place(x.bank.APIKey, fmt.Sprintf(order, 5)); code != http.StatusOK || placed.Quantity != 5 {
+		t.Errorf("after the end of the contract: %d %+v", code, placed)
+	}
+	if code := x.status("POST", "/exchanges/1/protocol/orders", "X-API-Key", x.bank.APIKey, fmt.Sprintf(order, 6)); code != http.StatusNotFound {
+		t.Errorf("another order after the end of the contract: %d", code)
+	}
+	x.db.Model(&model.Listing{}).Where("id = ?", x.listing.ID).UpdateColumn("expired_at", nil)
 	long := strings.Replace(fmt.Sprintf(order, 5), "pay-1", strings.Repeat("x", 65), 1)
 	if got := x.status("POST", "/exchanges/1/protocol/orders", "X-API-Key", x.bank.APIKey, long); got != http.StatusBadRequest {
 		t.Errorf("a reference of 65 characters: %d", got)

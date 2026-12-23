@@ -34,6 +34,15 @@ func (s sender) from(tx *gorm.DB) *gorm.DB {
 	return tx.Where("exchange_id IN (?)", tx.Session(&gorm.Session{NewDB: true}).Model(&model.ExternalExchange{}).Select("id").Where("protocol_key = ?", s.key))
 }
 
+// numbered selects the order with the exchange's number. With a token it is
+// known even before the exchange has answered and told us the number.
+func numbered(from sender) string {
+	if from.token != "" {
+		return "(remote_id = ? OR remote_id IS NULL)"
+	}
+	return "remote_id = ?"
+}
+
 // message is what ReceiveStockRequest and ReceivePaymentRequest have in common.
 type message struct {
 	protocol.SettlementReference
@@ -108,11 +117,7 @@ func (t *Trader) tradeOf(tx *gorm.DB, from sender, m message) (*model.ExternalTr
 		return nil, errUnknown
 	}
 	var order model.ExternalOrder
-	remote := "remote_id = ?"
-	if from.token != "" {
-		remote = "(remote_id = ? OR remote_id IS NULL)" // before the answer to our order
-	}
-	err := locked().Where(remote, *m.OrderID).Order("id DESC").First(&order).Error
+	err := locked().Where(numbered(from), *m.OrderID).Order("id DESC").First(&order).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, errUnknown
 	}
@@ -173,7 +178,7 @@ func (t *Trader) newFill(tx *gorm.DB, order *model.ExternalOrder, m message) (*m
 // orderChanged looks at an order again because its exchange reported something.
 func (t *Trader) orderChanged(from sender, remoteID uint64) error {
 	var order model.ExternalOrder
-	err := from.from(t.db).Where("remote_id = ?", remoteID).Order("id DESC").First(&order).Error
+	err := from.from(t.db).Where(numbered(from), remoteID).Order("id DESC").First(&order).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return errUnknown
 	}

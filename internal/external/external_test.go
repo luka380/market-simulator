@@ -483,6 +483,13 @@ func TestStrangersCannotDeliver(t *testing.T) {
 			t.Errorf("%s: got %d, want %d", name, got, test.want)
 		}
 	}
+	// The first report of a fill can be faster than the number of the order.
+	a.db.Exec("UPDATE external_orders SET remote_id = NULL")
+	resp, err := http.Post(a.url+"/protocol/"+order.Token+"/webhook/order-fill", "application/json", strings.NewReader(`{"order_id":1}`))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Errorf("report of a fill: %v, %v", resp, err)
+	}
+	a.db.Exec("UPDATE external_orders SET remote_id = ?", *order.RemoteID)
 	reversal := stock(1, "95", "95")
 	reversal.Type = "reversal"
 	if got := call(order.Token, reversal); got != http.StatusOK {

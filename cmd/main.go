@@ -122,7 +122,6 @@ func main() {
 	// The API answers while the market is still being created.
 	go func() {
 		seedMarket(db, influxClient, cfg, marketClock.Now())
-		log.Println("simulation loop started")
 		simulator.Simulation(seconds(cfg.SimulationTickSeconds)).Start(ctx)
 	}()
 

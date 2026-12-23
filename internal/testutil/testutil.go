@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -55,6 +56,9 @@ func NewDB(t testing.TB) *gorm.DB {
 	return db
 }
 
+// schemas numbers the schemas, because one test can use several databases.
+var schemas atomic.Int64
+
 // openPostgresSchema creates a schema for this test and drops it afterwards.
 func openPostgresSchema(t testing.TB, dsn string, cfg *gorm.Config) (*gorm.DB, error) {
 	admin, err := gorm.Open(postgres.Open(dsn), cfg)
@@ -70,7 +74,7 @@ func openPostgresSchema(t testing.TB, dsn string, cfg *gorm.Config) (*gorm.DB, e
 	if len(name) > 40 {
 		name = name[:40]
 	}
-	schema := fmt.Sprintf("t%d_%s", os.Getpid(), name)
+	schema := fmt.Sprintf("t%d_%d_%s", os.Getpid(), schemas.Add(1), name)
 	if err := admin.Exec("CREATE SCHEMA " + schema).Error; err != nil {
 		return nil, err
 	}

@@ -23,14 +23,13 @@ type SimulationLoop struct {
 	listingRepo      *repository.ListingRepository
 	exchangeRepo     *repository.ExchangeRepository
 	obRepo           *repository.OrderBookRepository
-	bankOrderRepo    *repository.BankOrderRepository
 	dailyPriceRepo   *repository.ListingDailyPriceRepository
 	settingRepo      *repository.SystemSettingRepository
 	priceWriter      *PriceWriter
-	agents           map[string]Agent            // archetype → Agent implementation
-	wsManager        *protocol.WSManager
-	stockRepo        *repository.StockRepository
+	agents           map[string]Agent // archetype → Agent implementation
 	tickInterval     time.Duration
+	orderTTL         time.Duration // agent orders older than this are cancelled
+	rng              *rand.Rand
 	priceTicks       map[uint64][]decimal.Decimal // listingID → last N prices
 	lastSnapshotDate time.Time
 }
@@ -42,14 +41,13 @@ func NewSimulationLoop(
 	listingRepo *repository.ListingRepository,
 	exchangeRepo *repository.ExchangeRepository,
 	obRepo *repository.OrderBookRepository,
-	bankOrderRepo *repository.BankOrderRepository,
 	dailyPriceRepo *repository.ListingDailyPriceRepository,
 	settingRepo *repository.SystemSettingRepository,
 	priceWriter *PriceWriter,
 	agents map[string]Agent,
 	tickInterval time.Duration,
-	wsManager *protocol.WSManager,
-	stockRepo *repository.StockRepository,
+	orderTTL time.Duration,
+	rng *rand.Rand,
 ) *SimulationLoop {
 	return &SimulationLoop{
 		engine:         engine,
@@ -58,14 +56,13 @@ func NewSimulationLoop(
 		listingRepo:    listingRepo,
 		exchangeRepo:   exchangeRepo,
 		obRepo:         obRepo,
-		bankOrderRepo:  bankOrderRepo,
 		dailyPriceRepo: dailyPriceRepo,
 		settingRepo:    settingRepo,
 		priceWriter:    priceWriter,
 		agents:         agents,
 		tickInterval:   tickInterval,
-		wsManager:      wsManager,
-		stockRepo:      stockRepo,
+		orderTTL:       orderTTL,
+		rng:            rng,
 		priceTicks:     make(map[uint64][]decimal.Decimal),
 	}
 }
@@ -78,6 +75,11 @@ func (s *SimulationLoop) Start(ctx context.Context) {
 		select {
 		case <-ticker.C:
 			s.tick(ctx)
+			if interval := s.configuredInterval(); interval != s.tickInterval {
+				log.Printf("simulation tick interval changed to %s", interval)
+				s.tickInterval = interval
+				ticker.Reset(interval)
+			}
 		case <-ctx.Done():
 			log.Println("simulation loop stopped")
 			return
@@ -85,7 +87,18 @@ func (s *SimulationLoop) Start(ctx context.Context) {
 	}
 }
 
-func (s *SimulationLoop) tick(ctx context.Context) {
+// configuredInterval returns the tick interval set through the admin API, or
+// the current one when none is set.
+func (s *SimulationLoop) configuredInterval() time.Duration {
+	if val, err := s.settingRepo.Get("simulation_tick_seconds"); err == nil {
+		if seconds, err := strconv.Atoi(val); err == nil && seconds > 0 {
+			return time.Duration(seconds) * time.Second
+		}
+	}
+	return s.tickInterval
+}
+
+func (s *SimulationLoop) tick(_ context.Context) {
 	// 1. Load all agents and group by archetype
 	allAgents, err := s.agentRepo.ListAll()
 	if err != nil {
@@ -178,7 +191,6 @@ func (s *SimulationLoop) tick(ctx context.Context) {
 	}
 
 	// 4. Select ~20% of agents randomly for this tick, scaled by fast multiplier
-	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
 	selectedCount := int(float64(len(allAgents)) * 0.2 * fastMultiplier)
 	if selectedCount > len(allAgents) {
 		selectedCount = len(allAgents)
@@ -186,7 +198,7 @@ func (s *SimulationLoop) tick(ctx context.Context) {
 	if selectedCount < 1 {
 		selectedCount = 1
 	}
-	perm := rng.Perm(len(allAgents))
+	perm := s.rng.Perm(len(allAgents))
 
 	totalTrades := 0
 
@@ -233,42 +245,6 @@ func (s *SimulationLoop) tick(ctx context.Context) {
 			}
 
 			totalTrades += len(trades)
-
-			// Process trades
-			for _, trade := range trades {
-				// Update listing price
-				_ = s.engine.UpdateListingPrice(trade.ListingID, trade.Price, trade.Quantity)
-
-				// Check if any bank orders got filled
-				s.checkBankOrderFills(&trade)
-
-				// Broadcast events via WebSocket
-				if s.wsManager != nil {
-					tradeListing, _ := s.listingRepo.GetByID(trade.ListingID)
-					ticker := ""
-					if tradeListing != nil && tradeListing.SecurityType == "stock" {
-						if st, err := s.stockRepo.GetByID(tradeListing.SecurityID); err == nil {
-							ticker = st.Ticker
-						}
-					}
-					if tradeListing != nil {
-						s.wsManager.BroadcastToExchange(tradeListing.ExchangeID, protocol.WSEvent{
-							Event: "trade",
-							Data: map[string]interface{}{
-								"listing_id": trade.ListingID, "ticker": ticker,
-								"price": trade.Price, "quantity": trade.Quantity,
-								"executed_at": trade.ExecutedAt,
-							},
-						}, ticker)
-						s.wsManager.BroadcastToExchange(tradeListing.ExchangeID, protocol.WSEvent{
-							Event: "price_update",
-							Data: map[string]interface{}{
-								"listing_id": trade.ListingID, "ticker": ticker, "price": trade.Price,
-							},
-						}, ticker)
-					}
-				}
-			}
 		}
 	}
 
@@ -299,7 +275,7 @@ func (s *SimulationLoop) tick(ctx context.Context) {
 	log.Printf("tick: %d agents, %d trades", selectedCount, totalTrades)
 
 	// Cleanup stale agent orders
-	s.cleanupStaleAgentOrders(5 * time.Minute)
+	s.cleanupStaleAgentOrders(s.orderTTL)
 
 	// External exchange trading
 	s.tickExternalExchanges()
@@ -341,33 +317,26 @@ func (s *SimulationLoop) takeDailySnapshot(date time.Time) {
 
 // cleanupStaleAgentOrders cancels agent orders older than ttl and unlocks their reserved funds.
 func (s *SimulationLoop) cleanupStaleAgentOrders(ttl time.Duration) {
-	cutoff := time.Now().Add(-ttl)
-	var staleOrders []model.OrderBookEntry
-	s.db.Where("agent_id IS NOT NULL AND status = 'active' AND created_at < ?", cutoff).Find(&staleOrders)
-	if len(staleOrders) == 0 {
+	var stale []model.OrderBookEntry
+	if err := s.db.Select("id", "listing_id").
+		Where("agent_id IS NOT NULL AND status = 'active' AND created_at < ?", time.Now().Add(-ttl)).
+		Find(&stale).Error; err != nil {
+		log.Printf("WARN: cleanup: load stale orders: %v", err)
 		return
 	}
-	for _, order := range staleOrders {
-		err := s.db.Transaction(func(tx *gorm.DB) error {
-			if err := s.engine.UnlockAgentOrder(tx, &order); err != nil {
-				return err
-			}
-			order.Status = "cancelled"
-			return tx.Save(&order).Error
-		})
+	count := 0
+	for _, order := range stale {
+		cancelled, err := s.engine.CancelStaleAgentOrder(order.ListingID, order.ID)
 		if err != nil {
 			log.Printf("WARN: cleanup stale order %d: %v", order.ID, err)
 		}
+		if cancelled {
+			count++
+		}
 	}
-	log.Printf("cleaned up %d stale agent orders", len(staleOrders))
-}
-
-// checkBankOrderFills checks if a trade filled any bank orders and records fills
-func (s *SimulationLoop) checkBankOrderFills(trade *model.Trade) {
-	// Check buy entry
-	s.recordBankFillIfNeeded(trade, trade.BuyEntryID)
-	// Check sell entry
-	s.recordBankFillIfNeeded(trade, trade.SellEntryID)
+	if count > 0 {
+		log.Printf("cleaned up %d stale agent orders", count)
+	}
 }
 
 // tickExternalExchanges allows agents to trade on registered external bank exchanges
@@ -396,16 +365,15 @@ func (s *SimulationLoop) tickExternalExchanges() {
 		return
 	}
 
-	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
 	externalCount := len(allAgents) / 20 // ~5%
 	if externalCount < 1 {
 		externalCount = 1
 	}
-	perm := rng.Perm(len(allAgents))
+	perm := s.rng.Perm(len(allAgents))
 
 	for i := 0; i < externalCount && i < len(perm); i++ {
 		agent := allAgents[perm[i]]
-		ext := externals[rng.Intn(len(externals))]
+		ext := externals[s.rng.Intn(len(externals))]
 		client := protocol.NewClient(ext.BaseURL, ext.ProtocolKey)
 
 		stocks, err := client.ListStocks()
@@ -413,10 +381,10 @@ func (s *SimulationLoop) tickExternalExchanges() {
 			continue
 		}
 
-		stock := stocks[rng.Intn(len(stocks))]
+		stock := stocks[s.rng.Intn(len(stocks))]
 
 		if buyEnabled && agent.AvailableCash().GreaterThan(stock.Price.Mul(decimal.NewFromInt(5))) {
-			qty := int64(1 + rng.Intn(5))
+			qty := int64(1 + s.rng.Intn(5))
 			reservation, err := client.Reserve(stock.Ticker, "buy", qty)
 			if err != nil {
 				continue
@@ -427,55 +395,5 @@ func (s *SimulationLoop) tickExternalExchanges() {
 			}
 			log.Printf("agent %d reserved %d %s on external exchange %s", agent.ID, qty, stock.Ticker, ext.Name)
 		}
-	}
-}
-
-func (s *SimulationLoop) recordBankFillIfNeeded(trade *model.Trade, entryID uint64) {
-	var entry model.OrderBookEntry
-	if err := s.db.First(&entry, entryID).Error; err != nil {
-		return
-	}
-	if entry.BankOrderID == nil {
-		return // not a bank order
-	}
-
-	bankOrder, err := s.bankOrderRepo.GetByID(*entry.BankOrderID)
-	if err != nil {
-		return
-	}
-
-	cost := trade.Price.Mul(decimal.NewFromInt(trade.Quantity))
-	fill := &model.BankOrderFill{
-		BankOrderID: bankOrder.ID,
-		TradeID:     trade.ID,
-		Price:       trade.Price,
-		Quantity:    trade.Quantity,
-		TotalCost:   cost,
-		FilledAt:    trade.ExecutedAt,
-	}
-	_ = s.bankOrderRepo.CreateFill(fill)
-
-	bankOrder.FilledQuantity += trade.Quantity
-	if bankOrder.FilledQuantity >= bankOrder.Quantity {
-		bankOrder.Status = "filled"
-	} else {
-		bankOrder.Status = "partial"
-	}
-	_ = s.bankOrderRepo.Update(bankOrder)
-
-	if s.wsManager != nil {
-		s.wsManager.SendToBank(bankOrder.BankID, protocol.WSEvent{
-			Event: "order_fill",
-			Data: map[string]interface{}{
-				"order_id": bankOrder.ID,
-				"fill": map[string]interface{}{
-					"price": trade.Price, "quantity": trade.Quantity,
-					"total_cost": cost, "filled_at": trade.ExecutedAt,
-				},
-				"order_status":       bankOrder.Status,
-				"filled_quantity":    bankOrder.FilledQuantity,
-				"remaining_quantity": bankOrder.Quantity - bankOrder.FilledQuantity,
-			},
-		})
 	}
 }

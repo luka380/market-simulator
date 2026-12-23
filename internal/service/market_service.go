@@ -73,35 +73,17 @@ func (s *MarketService) Reserve(bankID, listingID uint64, direction string, quan
 
 	var result *ReserveResult
 	err := s.db.Transaction(func(tx *gorm.DB) error {
-		// Find matchable opposing entries with SELECT FOR UPDATE
-		var opposites []model.OrderBookEntry
-		if direction == "buy" {
-			// Buy: take from asks (cheapest first)
-			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-				Where("listing_id = ? AND direction = 'ask' AND status = 'active' AND order_type IN ('limit','market') AND price IS NOT NULL", listingID).
-				Order("price ASC, created_at ASC").
-				Find(&opposites).Error
-			if err != nil {
-				return err
-			}
-		} else {
-			// Sell: take from bids (highest first)
-			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-				Where("listing_id = ? AND direction = 'bid' AND status = 'active' AND order_type IN ('limit','market') AND price IS NOT NULL", listingID).
-				Order("price DESC, created_at ASC").
-				Find(&opposites).Error
-			if err != nil {
-				return err
-			}
+		incoming := "bid"
+		if direction == "sell" {
+			incoming = "ask"
 		}
-
-		// Check if enough quantity available
-		totalAvailable := int64(0)
-		for _, o := range opposites {
-			totalAvailable += o.RemainingQuantity
+		opposites, err := s.engine.Matchable(tx, listingID, incoming, nil)
+		if err != nil {
+			return err
 		}
-		if totalAvailable < quantity {
-			return fmt.Errorf("insufficient liquidity: need %d, available %d", quantity, totalAvailable)
+		fills, available := orderbook.PlanFills(opposites, quantity)
+		if available < quantity {
+			return fmt.Errorf("insufficient liquidity: need %d, available %d", quantity, available)
 		}
 
 		// Create reservation
@@ -120,24 +102,16 @@ func (s *MarketService) Reserve(bankID, listingID uint64, direction string, quan
 		}
 
 		// Match and reserve entries
-		remaining := quantity
 		totalPrice := decimal.Zero
 		var matches []MatchResult
 
-		for i := range opposites {
-			if remaining <= 0 {
-				break
-			}
-			opp := &opposites[i]
-			matchQty := remaining
-			if opp.RemainingQuantity < matchQty {
-				matchQty = opp.RemainingQuantity
-			}
+		for _, f := range fills {
+			opp, matchQty := f.Entry, f.Quantity
 
 			// Mark entry as reserved
 			opp.Status = "reserved"
 			opp.ReservedUntil = &expiresAt
-			if err := tx.Save(opp).Error; err != nil {
+			if err := repository.SaveVersioned(tx, opp); err != nil {
 				return err
 			}
 
@@ -160,7 +134,6 @@ func (s *MarketService) Reserve(bankID, listingID uint64, direction string, quan
 				Price:    matchPrice,
 				Quantity: matchQty,
 			})
-			remaining -= matchQty
 		}
 
 		// Update reservation total
@@ -176,13 +149,10 @@ func (s *MarketService) Reserve(bankID, listingID uint64, direction string, quan
 			costDelta = fmt.Sprintf("+%s", totalPrice.StringFixed(2))
 		}
 
-		ticker, exchangeName := s.resolveListing(listingID)
 		result = &ReserveResult{
 			ReservationID:   reservation.ID,
 			ListingID:       listingID,
 			Direction:       direction,
-			Ticker:          ticker,
-			ExchangeName:    exchangeName,
 			TotalQuantity:   quantity,
 			TotalPrice:      totalPrice,
 			ExpiresAt:       expiresAt,
@@ -192,128 +162,116 @@ func (s *MarketService) Reserve(bankID, listingID uint64, direction string, quan
 		}
 		return nil
 	})
-
-	return result, err
+	if err != nil {
+		return nil, err
+	}
+	result.Ticker, result.ExchangeName = s.resolveListing(listingID)
+	return result, nil
 }
 
-// Confirm finalizes a reservation — marks entries as filled, creates trades.
-func (s *MarketService) Confirm(bankID, reservationID uint64) error {
-	reservation, err := s.resRepo.GetByID(reservationID)
+// closeReservation runs apply on every reserved entry and then moves the
+// reservation from pending to the given status, all in one transaction. The
+// status is checked under the listing's lock, so of several concurrent
+// confirm, cancel and expiry attempts exactly one succeeds.
+func (s *MarketService) closeReservation(
+	bankID, reservationID uint64, status string,
+	apply func(tx *gorm.DB, res *model.Reservation, match *model.ReservationMatch, entry *model.OrderBookEntry) error,
+	afterCommit func(),
+) error {
+	res, err := s.resRepo.GetByID(reservationID)
 	if err != nil {
 		return err
 	}
-	if reservation.BankID != bankID {
+	if res.BankID != bankID {
 		return errors.New("reservation does not belong to this bank")
 	}
-	if reservation.Status != "pending" {
-		return fmt.Errorf("reservation status is %s, expected pending", reservation.Status)
-	}
-	if time.Now().After(reservation.ExpiresAt) {
-		return errors.New("reservation has expired")
-	}
 
-	mu := s.engine.GetLock(reservation.ListingID)
+	mu := s.engine.GetLock(res.ListingID)
 	mu.Lock()
 	defer mu.Unlock()
 
-	matches, err := s.resRepo.GetMatchesByReservation(reservationID)
+	err = s.db.Transaction(func(tx *gorm.DB) error {
+		var reservation model.Reservation
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&reservation, reservationID).Error; err != nil {
+			return err
+		}
+		if reservation.Status != "pending" {
+			return fmt.Errorf("reservation status is %s, expected pending", reservation.Status)
+		}
+		if status == "confirmed" && time.Now().After(reservation.ExpiresAt) {
+			return errors.New("reservation has expired")
+		}
+
+		var matches []model.ReservationMatch
+		if err := tx.Where("reservation_id = ?", reservationID).Order("id ASC").Find(&matches).Error; err != nil {
+			return err
+		}
+		for i := range matches {
+			var entry model.OrderBookEntry
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&entry, matches[i].OrderBookEntryID).Error; err != nil {
+				return err
+			}
+			entry.Status = "active" // what a confirmation leaves unfilled is available again
+			entry.ReservedUntil = nil
+			if err := apply(tx, &reservation, &matches[i], &entry); err != nil {
+				return err
+			}
+		}
+		return tx.Model(&reservation).Update("status", status).Error
+	})
 	if err != nil {
 		return err
 	}
+	if afterCommit != nil {
+		afterCommit()
+	}
+	return nil
+}
 
-	return s.db.Transaction(func(tx *gorm.DB) error {
-		for _, match := range matches {
-			// Load the order book entry
-			var entry model.OrderBookEntry
-			if err := tx.First(&entry, match.OrderBookEntryID).Error; err != nil {
-				return err
-			}
+func releaseEntry(tx *gorm.DB, _ *model.Reservation, _ *model.ReservationMatch, entry *model.OrderBookEntry) error {
+	return repository.SaveVersioned(tx, entry)
+}
 
-			// Mark as filled
-			entry.RemainingQuantity -= match.Quantity
-			if entry.RemainingQuantity <= 0 {
-				entry.Status = "filled"
-			} else {
-				entry.Status = "active" // partially filled, return to active
-			}
-			entry.ReservedUntil = nil
-			if err := tx.Save(&entry).Error; err != nil {
-				return err
-			}
-
-			// Create trade record
+// Confirm finalizes a reservation: it creates the trades and settles the
+// reserved orders exactly like a fill in the matching engine.
+func (s *MarketService) Confirm(bankID, reservationID uint64) error {
+	var trades []model.Trade
+	return s.closeReservation(bankID, reservationID, "confirmed",
+		func(tx *gorm.DB, res *model.Reservation, match *model.ReservationMatch, entry *model.OrderBookEntry) error {
 			trade := model.Trade{
-				ListingID:  reservation.ListingID,
-				Price:      match.Price,
-				Quantity:   match.Quantity,
-				ExecutedAt: time.Now(),
-			}
-			if reservation.Direction == "buy" {
-				trade.SellEntryID = entry.ID
-				// BuyEntryID: there's no separate buy entry for reservation, use entry.ID as placeholder.
-				trade.BuyEntryID = entry.ID
-			} else {
-				trade.BuyEntryID = entry.ID
-				trade.SellEntryID = entry.ID
+				ListingID: res.ListingID,
+				// A reservation has no book entry of its own, so both sides
+				// of the trade refer to the reserved entry.
+				BuyEntryID:  entry.ID,
+				SellEntryID: entry.ID,
+				Price:       match.Price,
+				Quantity:    match.Quantity,
+				ExecutedAt:  time.Now(),
 			}
 			if err := tx.Create(&trade).Error; err != nil {
 				return err
 			}
-		}
-
-		// Update reservation status
-		reservation.Status = "confirmed"
-		return tx.Save(reservation).Error
-	})
+			trades = append(trades, trade)
+			return s.engine.SettleFill(tx, entry, &trade)
+		},
+		func() { s.engine.PublishTrades(trades) })
 }
 
 // Cancel restores reserved entries to active status.
 func (s *MarketService) Cancel(bankID, reservationID uint64) error {
-	reservation, err := s.resRepo.GetByID(reservationID)
-	if err != nil {
-		return err
-	}
-	if reservation.BankID != bankID {
-		return errors.New("reservation does not belong to this bank")
-	}
-	if reservation.Status != "pending" {
-		return fmt.Errorf("reservation status is %s, expected pending", reservation.Status)
-	}
-
-	mu := s.engine.GetLock(reservation.ListingID)
-	mu.Lock()
-	defer mu.Unlock()
-
-	matches, err := s.resRepo.GetMatchesByReservation(reservationID)
-	if err != nil {
-		return err
-	}
-
-	return s.db.Transaction(func(tx *gorm.DB) error {
-		for _, match := range matches {
-			var entry model.OrderBookEntry
-			if err := tx.First(&entry, match.OrderBookEntryID).Error; err != nil {
-				return err
-			}
-			entry.Status = "active"
-			entry.ReservedUntil = nil
-			if err := tx.Save(&entry).Error; err != nil {
-				return err
-			}
-		}
-		reservation.Status = "cancelled"
-		return tx.Save(reservation).Error
-	})
+	return s.closeReservation(bankID, reservationID, "cancelled", releaseEntry, nil)
 }
 
-// ExpireReservations finds and cancels expired pending reservations.
+// ExpireReservations releases pending reservations that have passed their TTL.
 func (s *MarketService) ExpireReservations() error {
 	expired, err := s.resRepo.FindExpired()
 	if err != nil {
 		return err
 	}
 	for _, res := range expired {
-		_ = s.Cancel(res.BankID, res.ID)
+		if err := s.closeReservation(res.BankID, res.ID, "expired", releaseEntry, nil); err != nil {
+			log.Printf("WARN: expire reservation %d: %v", res.ID, err)
+		}
 	}
 	return nil
 }
@@ -413,56 +371,16 @@ func (s *MarketService) PlaceOrder(bankID uint64, req PlaceOrderRequest) (*BankO
 		Status:            "active",
 	}
 
-	// 3. Submit to matching engine
-	_, trades, err := s.engine.SubmitOrder(entry)
-	if err != nil {
+	// 3. Submit to the matching engine, which also records fills on the order
+	if _, _, err := s.engine.SubmitOrder(entry); err != nil {
+		bankOrder.Status = "cancelled"
+		if uerr := s.bankOrderRepo.Update(bankOrder); uerr != nil {
+			log.Printf("WARN: cancel rejected bank order %d: %v", bankOrder.ID, uerr)
+		}
 		return nil, err
 	}
 
-	// 4. For each trade: create BankOrderFill and update BankOrder
-	totalFilled := int64(0)
-	totalCost := decimal.Zero
-	var fills []FillResult
-
-	for _, trade := range trades {
-		fillQty := trade.Quantity
-		cost := trade.Price.Mul(decimal.NewFromInt(fillQty))
-		totalFilled += fillQty
-		totalCost = totalCost.Add(cost)
-
-		fill := &model.BankOrderFill{
-			BankOrderID: bankOrder.ID,
-			TradeID:     trade.ID,
-			Price:       trade.Price,
-			Quantity:    fillQty,
-			TotalCost:   cost,
-			FilledAt:    trade.ExecutedAt,
-		}
-		if err := s.bankOrderRepo.CreateFill(fill); err != nil {
-			return nil, err
-		}
-		fills = append(fills, FillResult{
-			TradeID:   trade.ID,
-			Price:     trade.Price,
-			Quantity:  fillQty,
-			TotalCost: cost,
-			FilledAt:  trade.ExecutedAt,
-		})
-
-		// Update listing price after each trade
-		_ = s.engine.UpdateListingPrice(trade.ListingID, trade.Price, trade.Quantity)
-	}
-
-	// 5. Update BankOrder status
-	bankOrder.FilledQuantity = totalFilled
-	if totalFilled >= req.Quantity {
-		bankOrder.Status = "filled"
-	} else if totalFilled > 0 {
-		bankOrder.Status = "partial"
-	}
-	_ = s.bankOrderRepo.Update(bankOrder)
-
-	return s.buildOrderResult(bankOrder, fills, totalCost), nil
+	return s.GetOrder(bankID, bankOrder.ID)
 }
 
 // GetOrder returns a bank order with fills and computed deltas.
@@ -500,19 +418,37 @@ func (s *MarketService) CancelOrder(bankID, orderID uint64) error {
 	if order.BankID != bankID {
 		return errors.New("order does not belong to this bank")
 	}
-	if order.Status == "filled" || order.Status == "cancelled" {
-		return fmt.Errorf("order is already %s", order.Status)
-	}
 
-	// Cancel the corresponding order book entry
-	var entry model.OrderBookEntry
-	if err := s.db.Where("bank_order_id = ? AND status IN ('active')", orderID).First(&entry).Error; err == nil {
-		entry.Status = "cancelled"
-		s.db.Save(&entry)
-	}
+	mu := s.engine.GetLock(order.ListingID)
+	mu.Lock()
+	defer mu.Unlock()
 
-	order.Status = "cancelled"
-	return s.bankOrderRepo.Update(order)
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		// Re-read under the lock: the order may have been filled meanwhile.
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(order, orderID).Error; err != nil {
+			return err
+		}
+		if order.Status == "filled" || order.Status == "cancelled" {
+			return fmt.Errorf("order is already %s", order.Status)
+		}
+
+		var entries []model.OrderBookEntry
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("bank_order_id = ? AND status IN ('active','reserved')", orderID).Find(&entries).Error; err != nil {
+			return err
+		}
+		for i := range entries {
+			if entries[i].Status == "reserved" {
+				return errors.New("order is reserved by a buyer or seller, try again after the reservation ends")
+			}
+			entries[i].Status = "cancelled"
+			if err := repository.SaveVersioned(tx, &entries[i]); err != nil {
+				return err
+			}
+		}
+		order.Status = "cancelled"
+		return repository.SaveVersioned(tx, order)
+	})
 }
 
 // ListOrders returns bank orders with filters.

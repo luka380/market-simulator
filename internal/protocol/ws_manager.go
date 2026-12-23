@@ -3,6 +3,7 @@ package protocol
 import (
 	"encoding/json"
 	"log"
+	"slices"
 	"sync"
 
 	"github.com/gorilla/websocket"
@@ -16,7 +17,8 @@ type WSConnection struct {
 	authenticated bool
 	subscriptions map[string]map[string]bool // channel → set of tickers ("*" = all)
 	sendCh        chan []byte
-	mu            sync.Mutex
+	closed        bool       // guarded by mu
+	mu            sync.Mutex // guards subscriptions, closed and sends on sendCh
 }
 
 // NewWSConnection creates a tracked WebSocket connection.
@@ -29,8 +31,14 @@ func NewWSConnection(conn *websocket.Conn, exchangeID uint64) *WSConnection {
 	}
 }
 
-// Send queues a message for sending to the client.
+// Send queues a message for sending to the client. Messages for a connection
+// that has been closed are dropped.
 func (c *WSConnection) Send(msg []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return
+	}
 	select {
 	case c.sendCh <- msg:
 	default:
@@ -92,8 +100,15 @@ func (c *WSConnection) Unsubscribe(channels []string, tickers []string) {
 	}
 }
 
-// Close shuts down the connection.
+// Close stops the write pump, which closes the socket. It is safe to call twice
+// and while other goroutines are sending.
 func (c *WSConnection) Close() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return
+	}
+	c.closed = true
 	close(c.sendCh)
 }
 
@@ -126,6 +141,9 @@ func NewWSManager() *WSManager {
 func (m *WSManager) Register(conn *WSConnection) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.connections[conn] {
+		return
+	}
 	m.connections[conn] = true
 	m.byBankID[conn.bankID] = append(m.byBankID[conn.bankID], conn)
 	m.byExchange[conn.exchangeID] = append(m.byExchange[conn.exchangeID], conn)
@@ -166,7 +184,7 @@ func (m *WSManager) Unregister(conn *WSConnection) {
 // that are subscribed to the event's channel and ticker.
 func (m *WSManager) BroadcastToExchange(exchangeID uint64, event WSEvent, ticker string) {
 	m.mu.RLock()
-	conns := m.byExchange[exchangeID]
+	conns := slices.Clone(m.byExchange[exchangeID])
 	m.mu.RUnlock()
 
 	msg, err := json.Marshal(event)
@@ -185,7 +203,7 @@ func (m *WSManager) BroadcastToExchange(exchangeID uint64, event WSEvent, ticker
 // (for order fills, settlement events — no subscription check needed).
 func (m *WSManager) SendToBank(bankID uint64, event WSEvent) {
 	m.mu.RLock()
-	conns := m.byBankID[bankID]
+	conns := slices.Clone(m.byBankID[bankID])
 	m.mu.RUnlock()
 
 	msg, err := json.Marshal(event)
@@ -203,4 +221,11 @@ func (m *WSManager) IsBankConnected(bankID uint64) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return len(m.byBankID[bankID]) > 0
+}
+
+// HasConnections reports whether any client is connected.
+func (m *WSManager) HasConnections() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return len(m.connections) > 0
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	"github.com/market-simulator/internal/model"
 	"github.com/market-simulator/internal/orderbook"
@@ -18,7 +19,7 @@ import (
 
 func setupTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {
 		t.Fatalf("failed to open test db: %v", err)
 	}
@@ -180,7 +181,9 @@ func TestFullTradingFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetOrder failed: %v", err)
 	}
-	t.Logf("Sell order status: %s, filled: %d", orderResult.Status, orderResult.FilledQuantity)
+	if orderResult.Status != "filled" || orderResult.FilledQuantity != 50 {
+		t.Errorf("sell order: status %s with %d filled, want filled with 50", orderResult.Status, orderResult.FilledQuantity)
+	}
 
 	// Verify trades were created
 	var trades []model.Trade
@@ -234,13 +237,13 @@ func TestReservationExpiry(t *testing.T) {
 		t.Fatalf("ExpireReservations failed: %v", err)
 	}
 
-	// Check reservation is cancelled
+	// Check reservation is marked expired (design spec 5.4)
 	res, _, err := marketSvc.GetReservation(bank.ID, result.ReservationID)
 	if err != nil {
 		t.Fatalf("GetReservation failed: %v", err)
 	}
-	if res.Status != "cancelled" {
-		t.Errorf("expected reservation cancelled, got '%s'", res.Status)
+	if res.Status != "expired" {
+		t.Errorf("expected reservation expired, got '%s'", res.Status)
 	}
 
 	// Check that the order book entry was restored to active status

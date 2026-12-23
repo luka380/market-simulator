@@ -124,6 +124,7 @@ func main() {
 
 	// WebSocket manager
 	wsManager := protocol.NewWSManager()
+	engine.OnTrade(protocol.NewTradeFeed(db, wsManager).Publish)
 
 	// Protocol components
 	settlementExecutor := protocol.NewSettlementExecutor(settlementRepo, wsManager)
@@ -246,7 +247,8 @@ func main() {
 			"trend_follower": simulation.NewTrendFollowerAgent(rng),
 		}
 		tickInterval := time.Duration(cfg.SimulationTickSeconds) * time.Second
-		simLoop := simulation.NewSimulationLoop(engine, db, agentRepo, listingRepo, exchangeRepo, obRepo, bankOrderRepo, dailyPriceRepo, settingRepo, priceWriter, agentImpls, tickInterval, wsManager, stockRepo)
+		orderTTL := time.Duration(cfg.AgentOrderTTLSeconds) * time.Second
+		simLoop := simulation.NewSimulationLoop(engine, db, agentRepo, listingRepo, exchangeRepo, obRepo, dailyPriceRepo, settingRepo, priceWriter, agentImpls, tickInterval, orderTTL, rng)
 		go simLoop.Start(ctx)
 		log.Println("simulation loop started")
 	}()

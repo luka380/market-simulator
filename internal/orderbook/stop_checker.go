@@ -1,7 +1,10 @@
 package orderbook
 
 import (
+	"log"
+
 	"github.com/market-simulator/internal/model"
+	"github.com/market-simulator/internal/repository"
 )
 
 // CheckAndTriggerStops scans a listing's stop/stop-limit orders and triggers any
@@ -60,9 +63,8 @@ func (e *Engine) CheckAndTriggerStops(listingID uint64) ([]model.Trade, error) {
 
 		// Cancel the old entry and create a new one for matching
 		// We need to update the original to "triggered" status, then submit a fresh entry
-		err := e.db.Save(order).Error
-		if err != nil {
-			continue // log and skip if save fails
+		if err := repository.SaveVersioned(e.db, order); err != nil {
+			continue // cancelled in the meantime
 		}
 
 		// Create a new entry for matching based on the triggered order
@@ -81,6 +83,7 @@ func (e *Engine) CheckAndTriggerStops(listingID uint64) ([]model.Trade, error) {
 
 		_, trades, err := e.SubmitOrder(newEntry)
 		if err != nil {
+			log.Printf("WARN: triggered stop order %d rejected: %v", order.ID, err)
 			continue
 		}
 		allTrades = append(allTrades, trades...)

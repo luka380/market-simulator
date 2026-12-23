@@ -1,0 +1,164 @@
+package simulation
+
+import (
+	"context"
+	"math/rand"
+	"testing"
+	"time"
+
+	"github.com/shopspring/decimal"
+
+	"github.com/market-simulator/internal/model"
+	"github.com/market-simulator/internal/orderbook"
+	"github.com/market-simulator/internal/repository"
+	"github.com/market-simulator/internal/testutil"
+)
+
+// newLoop builds a small market: 4 listings and 3 agents of every archetype.
+func newLoop(t *testing.T) *SimulationLoop {
+	t.Helper()
+	db := testutil.NewDB(t)
+	listings := repository.NewListingRepository(db)
+	agents := repository.NewAgentRepository(db)
+	ob := repository.NewOrderBookRepository(db)
+	engine := orderbook.NewEngine(db, ob, repository.NewTradeRepository(db), listings, agents)
+
+	var ids []uint64
+	for _, ticker := range []string{"AAA", "BBB", "CCC", "DDD"} {
+		ids = append(ids, testutil.Listing(t, db, ticker, "100").ID)
+	}
+	r := rand.New(rand.NewSource(1))
+	impls := map[string]Agent{
+		"market_maker": NewMarketMakerAgent(r), "day_trader": NewDayTraderAgent(r),
+		"institutional": NewInstitutionalAgent(r), "trend_follower": NewTrendFollowerAgent(r),
+	}
+	for _, archetype := range []string{"market_maker", "day_trader", "institutional", "trend_follower"} {
+		for range 3 {
+			a := model.SimAgent{Name: archetype, Archetype: archetype, CashBalance: dec("1000000"), RiskTolerance: dec("0.5")}
+			if err := db.Create(&a).Error; err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range ids {
+				if err := db.Create(&model.SimAgentHolding{AgentID: a.ID, ListingID: id, Quantity: 500, AvgBuyPrice: dec("100")}).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	return NewSimulationLoop(engine, db, agents, listings, repository.NewExchangeRepository(db), ob,
+		repository.NewListingDailyPriceRepository(db), repository.NewSystemSettingRepository(db),
+		NewPriceWriter(nil), impls, time.Second, 5*time.Minute, r)
+}
+
+func TestTicksTradeAndConserveCashAndUnits(t *testing.T) {
+	loop := newLoop(t)
+	if err := loop.settingRepo.Set("fast_mode_multiplier", "5"); err != nil { // all agents act every tick
+		t.Fatal(err)
+	}
+	for range 40 {
+		loop.tick(context.Background())
+	}
+
+	var trades int64
+	loop.db.Model(&model.Trade{}).Count(&trades)
+	if trades < 50 {
+		t.Errorf("%d trades in 40 ticks, want an active market", trades)
+	}
+	var listings []model.Listing
+	loop.db.Find(&listings)
+	moved := 0
+	for _, l := range listings {
+		if !l.Price.Equal(dec("100")) {
+			moved++
+		}
+		var units int64
+		loop.db.Model(&model.SimAgentHolding{}).Where("listing_id = ?", l.ID).Select("SUM(quantity)").Scan(&units)
+		if units != 12*500 {
+			t.Errorf("listing %d: %d units, want %d", l.ID, units, 12*500)
+		}
+	}
+	if moved == 0 {
+		t.Error("no price moved")
+	}
+
+	tolerance := decimal.Zero
+	if !testutil.OnPostgres() {
+		tolerance = dec("0.00001") // SQLite stores decimals as floats
+	}
+	total := decimal.Zero
+	var agents []model.SimAgent
+	loop.db.Find(&agents)
+	for _, a := range agents {
+		total = total.Add(a.CashBalance)
+		if a.AvailableCash().Add(tolerance).IsNegative() || a.LockedCash.Add(tolerance).IsNegative() {
+			t.Errorf("agent %d: cash %s, locked %s", a.ID, a.CashBalance, a.LockedCash)
+		}
+	}
+	if total.Sub(dec("12000000")).Abs().GreaterThan(tolerance) {
+		t.Errorf("total cash = %s, want 12000000", total)
+	}
+	var broken int64
+	loop.db.Model(&model.SimAgentHolding{}).Where("locked_quantity < 0 OR locked_quantity > quantity").Count(&broken)
+	if broken != 0 {
+		t.Errorf("%d holdings have impossible locks", broken)
+	}
+}
+
+func TestStaleAgentOrdersAreCancelledAndUnlocked(t *testing.T) {
+	loop := newLoop(t)
+	agent := testutil.Agent(t, loop.db, "1000", 1, 10)
+	submit := func(direction, price string, age time.Duration) uint64 {
+		p := dec(price)
+		e, _, err := loop.engine.SubmitOrder(&model.OrderBookEntry{
+			ListingID: 1, Direction: direction, OrderType: "limit", Price: &p, Quantity: 5, RemainingQuantity: 5,
+			AgentID: &agent.ID, Status: "active", CreatedAt: time.Now().Add(-age),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e.ID
+	}
+	oldBid, oldAsk := submit("bid", "90", time.Hour), submit("ask", "110", time.Hour)
+	fresh := submit("bid", "80", 0)
+	loop.cleanupStaleAgentOrders(5 * time.Minute)
+
+	for id, want := range map[uint64]string{oldBid: "cancelled", oldAsk: "cancelled", fresh: "active"} {
+		if got := testutil.LoadEntry(t, loop.db, id).Status; got != want {
+			t.Errorf("entry %d = %s, want %s", id, got, want)
+		}
+	}
+	testutil.WantDecimal(t, "locked cash", testutil.LoadAgent(t, loop.db, agent.ID).LockedCash, "400")
+	if h := testutil.LoadHolding(t, loop.db, agent.ID, 1); h.LockedQuantity != 0 {
+		t.Errorf("locked units = %d, want 0", h.LockedQuantity)
+	}
+}
+
+func TestClosedExchangesDoNotTrade(t *testing.T) {
+	loop := newLoop(t)
+	if err := loop.settingRepo.Set("exchange_hours_enabled", "true"); err != nil {
+		t.Fatal(err)
+	}
+	// Opening and closing at the same minute is a session of zero length.
+	loop.db.Model(&model.StockExchange{}).Where("1 = 1").Updates(map[string]any{"open_time": "00:00", "close_time": "00:00"})
+	for range 5 {
+		loop.tick(context.Background())
+	}
+	var orders int64
+	loop.db.Model(&model.OrderBookEntry{}).Count(&orders)
+	if orders != 0 {
+		t.Errorf("%d orders were placed on closed exchanges", orders)
+	}
+}
+
+func TestTickIntervalFollowsTheAdminSetting(t *testing.T) {
+	loop := newLoop(t)
+	if got := loop.configuredInterval(); got != time.Second {
+		t.Errorf("without a setting: %s, want 1s", got)
+	}
+	if err := loop.settingRepo.Set("simulation_tick_seconds", "7"); err != nil {
+		t.Fatal(err)
+	}
+	if got := loop.configuredInterval(); got != 7*time.Second {
+		t.Errorf("with the setting: %s, want 7s", got)
+	}
+}

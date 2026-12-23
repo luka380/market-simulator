@@ -3,6 +3,7 @@ package seed
 import (
 	"fmt"
 	"math/rand"
+	"slices"
 	"time"
 
 	"github.com/market-simulator/internal/model"
@@ -11,12 +12,16 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// SeedOptions generates and upserts options for the first maxStocks stocks (by DB insertion order).
+// SeedOptions generates options for the first maxStocks stocks (by DB insertion order).
 // For each stock it generates 11 settlement dates × 11 strike prices × 2 option types = 242 options.
 // With the default maxStocks=50 that is ~12,100 options total.
-// Uses batch insert with ON CONFLICT on ticker for idempotency.
-// Returns the total number of options upserted and any error.
+// Stocks that already have options are left alone.
+// Returns the number of options added and any error.
 func SeedOptions(db *gorm.DB, maxStocks int) (int, error) {
+	return seedOptions(db, maxStocks, time.Now())
+}
+
+func seedOptions(db *gorm.DB, maxStocks int, today time.Time) (int, error) {
 	// Load all stocks ordered by ID so "first N" is deterministic.
 	var stocks []model.Stock
 	if err := db.Order("id ASC").Find(&stocks).Error; err != nil {
@@ -30,7 +35,15 @@ func SeedOptions(db *gorm.DB, maxStocks int) (int, error) {
 		stocks = stocks[:maxStocks]
 	}
 
-	now := time.Now().UTC().Truncate(24 * time.Hour)
+	// Tickers contain the settlement date, which is counted from today. Stocks
+	// that have options keep them, or every later start would add another set.
+	var withOptions []uint64
+	if err := db.Model(&model.Option{}).Distinct().Pluck("stock_id", &withOptions).Error; err != nil {
+		return 0, fmt.Errorf("load existing options: %w", err)
+	}
+	stocks = slices.DeleteFunc(stocks, func(s model.Stock) bool { return slices.Contains(withOptions, s.ID) })
+
+	now := today.UTC().Truncate(24 * time.Hour)
 
 	// Build the 11 settlement dates:
 	// 5 near-term (every 6 days from now: days 6,12,18,24,30)

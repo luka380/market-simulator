@@ -54,12 +54,22 @@ var monthLetter = map[int]string{
 	12: "Z",
 }
 
-// SeedFutures upserts futures contracts into the database.
+// SeedFutures adds futures contracts to a database that has none.
 // It generates 2 contracts per commodity (settlement months 3 and 9 months from now).
 // Returns the number of contracts seeded and any error.
 func SeedFutures(db *gorm.DB) (int, error) {
+	return seedFutures(db, time.Now())
+}
+
+func seedFutures(db *gorm.DB, today time.Time) (int, error) {
 	futuresRepo := repository.NewFuturesRepository(db)
 	exchangeRepo := repository.NewExchangeRepository(db)
+
+	// Tickers contain the settlement month, which is counted from today. Later
+	// starts keep the first set instead of adding another one.
+	if existing, err := futuresRepo.Count(); err != nil || existing > 0 {
+		return 0, err
+	}
 
 	// Preload all exchanges for fallback lookup.
 	allExchanges, err := exchangeRepo.ListAll()
@@ -79,7 +89,7 @@ func SeedFutures(db *gorm.DB) (int, error) {
 		return &allExchanges[0]
 	}
 
-	now := time.Now().UTC()
+	now := today.UTC()
 	// Offset months: 3 months and 9 months from now.
 	offsets := []int{3, 9}
 

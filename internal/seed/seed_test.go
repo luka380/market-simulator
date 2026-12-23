@@ -2,6 +2,7 @@ package seed
 
 import (
 	"testing"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -54,5 +55,41 @@ func TestSeedingAgainKeepsMarketPrices(t *testing.T) {
 	db.Model(&model.Listing{}).Count(&again)
 	if again != count {
 		t.Errorf("%d listings after a restart, want %d", again, count)
+	}
+}
+
+// Contract tickers contain dates counted from today, so a restart on a later
+// day must not add a second set of contracts to the market.
+func TestSeedingOnALaterDayAddsNoContracts(t *testing.T) {
+	db := testutil.NewDB(t)
+	if _, err := LoadExchangesFromCSV(db, "no such file"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SeedStocks(db, 2); err != nil {
+		t.Fatal(err)
+	}
+	count := func() (options, futures int64) {
+		db.Model(&model.Option{}).Count(&options)
+		db.Model(&model.FuturesContract{}).Count(&futures)
+		return options, futures
+	}
+	seedOn := func(day time.Time) {
+		t.Helper()
+		if _, err := seedOptions(db, 2, day); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := seedFutures(db, day); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
+	seedOn(first)
+	options, futures := count()
+	if options == 0 || futures == 0 {
+		t.Fatal("nothing was seeded")
+	}
+	seedOn(first.AddDate(0, 1, 1))
+	if o, f := count(); o != options || f != futures {
+		t.Errorf("after a later start: %d options and %d futures, want %d and %d", o, f, options, futures)
 	}
 }

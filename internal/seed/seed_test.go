@@ -1,6 +1,8 @@
 package seed
 
 import (
+	"math"
+	"math/rand"
 	"testing"
 	"time"
 
@@ -91,5 +93,27 @@ func TestSeedingOnALaterDayAddsNoContracts(t *testing.T) {
 	seedOn(first.AddDate(0, 1, 1))
 	if o, f := count(); o != options || f != futures {
 		t.Errorf("after a later start: %d options and %d futures, want %d and %d", o, f, options, futures)
+	}
+}
+
+func TestHistoryEndsAtTheLivePrice(t *testing.T) {
+	now := time.Date(2026, 1, 15, 12, 7, 0, 0, time.UTC)
+	for _, price := range []float64{260, 0.0067} { // a stock and a yen in dollars
+		points := generateRandomWalk(rand.New(rand.NewSource(1)), 9, price, 3, 0.005, now)
+		first, last := points[0], points[len(points)-1]
+		if last.Price != price || !last.Timestamp.Equal(now) {
+			t.Errorf("history ends at %v on %s, want %v on %s", last.Price, last.Timestamp, price, now)
+		}
+		if !first.Timestamp.Equal(now.AddDate(0, 0, -3)) || first.Price == price {
+			t.Errorf("history begins with %+v", first)
+		}
+		for i, p := range points {
+			if p.ListingID != 9 || p.Low <= 0 || p.Low > p.Price || p.High < p.Price {
+				t.Fatalf("point %d: %+v", i, p)
+			}
+			if i > 0 && (p.Timestamp.Sub(points[i-1].Timestamp) != 30*time.Minute || math.Abs(p.Price/points[i-1].Price-1) > 0.05) {
+				t.Fatalf("jump between %+v and %+v", points[i-1], p)
+			}
+		}
 	}
 }

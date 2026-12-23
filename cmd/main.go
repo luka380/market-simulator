@@ -241,8 +241,8 @@ func main() {
 		}
 
 		var allListings []model.Listing
-		db.Order("id").Find(&allListings)
-		if n, err := seed.SeedHistory(influxClient, allListings, cfg.SeedHistoryDays); err != nil {
+		db.Where("expired_at IS NULL").Order("id").Find(&allListings)
+		if n, err := seed.SeedHistory(influxClient, allListings, cfg.SeedHistoryDays, marketClock.Now()); err != nil {
 			log.Printf("WARNING: history seeding: %v", err)
 		} else {
 			log.Printf("seeded %d days of price history for %d listings", cfg.SeedHistoryDays, n)

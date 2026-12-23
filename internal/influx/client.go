@@ -100,11 +100,11 @@ func (c *Client) WriteBatch(points []PricePoint) error {
 	return nil
 }
 
-// ListingsWithHistory returns the listings that have price points in the last
-// given number of days.
-func (c *Client) ListingsWithHistory(days int) (map[uint64]bool, error) {
+// ListingsWithHistory returns the listings that have price points in a period.
+func (c *Client) ListingsWithHistory(from, to time.Time) (map[uint64]bool, error) {
 	query := fmt.Sprintf(`import "influxdata/influxdb/schema"
-schema.tagValues(bucket: %q, tag: "listing_id", start: -%dd)`, c.bucket, days)
+schema.tagValues(bucket: %q, tag: "listing_id", start: %s, stop: %s)`,
+		c.bucket, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
 	result, err := c.queryAPI.Query(context.Background(), query)
 	if err != nil {
 		return nil, fmt.Errorf("influx query: %w", err)

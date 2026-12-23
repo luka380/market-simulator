@@ -10,11 +10,13 @@ import (
 	"github.com/market-simulator/internal/model"
 )
 
-// SeedHistory writes a synthetic price history, one point per 30 minutes over the
-// given number of days, for listings that have no history yet. It returns how
-// many listings that were.
-func SeedHistory(influxClient *influx.Client, listings []model.Listing, days int) (int, error) {
-	existing, err := influxClient.ListingsWithHistory(days)
+// SeedHistory writes a synthetic price history over the given number of days
+// before now, the market time, for listings that have none in that period. It
+// returns how many listings that were.
+func SeedHistory(influxClient *influx.Client, listings []model.Listing, days int, now time.Time) (int, error) {
+	// The last points before a restart can be a little newer than the stored
+	// market time.
+	existing, err := influxClient.ListingsWithHistory(now.AddDate(0, 0, -days), now.AddDate(0, 0, 1))
 	if err != nil {
 		return 0, err
 	}
@@ -31,7 +33,7 @@ func SeedHistory(influxClient *influx.Client, listings []model.Listing, days int
 			continue
 		}
 		seeded++
-		seedPrice, _ := listing.Price.Float64()
+		livePrice, _ := listing.Price.Float64()
 
 		// Different volatility by security type
 		var sigma float64
@@ -44,7 +46,7 @@ func SeedHistory(influxClient *influx.Client, listings []model.Listing, days int
 			sigma = 0.005
 		}
 
-		points := generateRandomWalk(rng, listing.ID, seedPrice, days, sigma)
+		points := generateRandomWalk(rng, listing.ID, livePrice, days, sigma, now)
 		accumulated = append(accumulated, points...)
 
 		// Flush when accumulated enough
@@ -70,45 +72,25 @@ func SeedHistory(influxClient *influx.Client, listings []model.Listing, days int
 	return seeded, nil
 }
 
-// generateRandomWalk creates a random walk price series.
-// intervals = days * 24 * 2 (every 30 min)
-func generateRandomWalk(rng *rand.Rand, listingID uint64, seedPrice float64, days int, sigma float64) []influx.PricePoint {
-	intervals := days * 24 * 2 // 30-min intervals
-	points := make([]influx.PricePoint, 0, intervals)
+// generateRandomWalk creates a price series, one point per 30 minutes, that ends
+// at the live price at the given time, so that a chart continues without a jump.
+func generateRandomWalk(rng *rand.Rand, listingID uint64, livePrice float64, days int, sigma float64, end time.Time) []influx.PricePoint {
+	const interval = 30 * time.Minute
+	points := make([]influx.PricePoint, days*48+1)
 
-	price := seedPrice
-	now := time.Now().UTC()
-	startTime := now.Add(-time.Duration(days) * 24 * time.Hour)
-
-	for i := 0; i < intervals; i++ {
-		ts := startTime.Add(time.Duration(i) * 30 * time.Minute)
-
-		// Mean reversion drift
-		drift := -0.00001 * (price - seedPrice) / seedPrice
-		noise := rng.NormFloat64() * sigma
-		price = price * (1 + drift + noise)
-		if price < 0.01 {
-			price = 0.01
-		} // floor
-
-		high := price * (1 + math.Abs(rng.NormFloat64()*sigma*0.5))
-		low := price * (1 - math.Abs(rng.NormFloat64()*sigma*0.5))
-		if low < 0.01 {
-			low = 0.01
-		}
-
-		// Volume: random in reasonable range
-		volume := int64(100 + rng.Intn(900)) // 100-999
-
-		points = append(points, influx.PricePoint{
+	// The walk is generated backwards from its known end. Multiplying keeps every
+	// price positive.
+	price := livePrice
+	for i := len(points) - 1; i >= 0; i-- {
+		points[i] = influx.PricePoint{
 			ListingID: listingID,
 			Price:     price,
-			High:      high,
-			Low:       low,
-			Volume:    volume,
-			Timestamp: ts,
-		})
+			High:      price * (1 + math.Abs(rng.NormFloat64()*sigma*0.5)),
+			Low:       price / (1 + math.Abs(rng.NormFloat64()*sigma*0.5)),
+			Volume:    int64(100 + rng.Intn(900)), // 100-999
+			Timestamp: end.Add(-time.Duration(len(points)-1-i) * interval),
+		}
+		price *= math.Exp(rng.NormFloat64() * sigma)
 	}
-
 	return points
 }

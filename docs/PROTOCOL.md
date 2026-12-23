@@ -213,10 +213,14 @@ Atomically matches against the order book and temporarily locks the matched entr
     "expires_at": "2026-01-15T10:05:00Z",
     "matches": [
       { "price": "175.50", "quantity": 100 }
-    ]
+    ],
+    "securities_delta": "+100",
+    "cost_delta": "-17550.00"
   }
 }
 ```
+
+The two deltas say what the client's own books change by.
 
 `price` is the average price per unit, `total_cost` the exact amount to pay. If the book does not hold enough units, the answer is `409` with the code `insufficient_quantity` and nothing is reserved.
 
@@ -359,7 +363,9 @@ POST /exchanges/:exchange_id/protocol/orders
     "remaining_quantity": 50,
     "limit_value": "175.00",
     "fills": [],
-    "total_filled_cost": "0.00"
+    "total_filled_cost": "0.00",
+    "securities_delta": "+0",
+    "cost_delta": "-0.00"
   }
 }
 ```

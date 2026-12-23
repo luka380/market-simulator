@@ -74,6 +74,9 @@ type ReserveResponse struct {
 	TotalCost     decimal.Decimal `json:"total_cost"`
 	ExpiresAt     time.Time       `json:"expires_at"`
 	Matches       []ReserveMatch  `json:"matches"`
+	// What the client's own books change by if it confirms, for example "+50" and "-7666.25".
+	SecuritiesDelta string `json:"securities_delta"`
+	CostDelta       string `json:"cost_delta"`
 }
 
 type ConfirmRequest struct {
@@ -114,6 +117,9 @@ type OrderResponse struct {
 	// Settlements belong to the fills. There are none without a callback_url.
 	Settlements     []SettlementState `json:"settlements,omitempty"`
 	TotalFilledCost string            `json:"total_filled_cost"`
+	// What all fills together change in the client's own books.
+	SecuritiesDelta string `json:"securities_delta"`
+	CostDelta       string `json:"cost_delta"`
 }
 
 // SettlementState says how far a settlement is. The status is one of the

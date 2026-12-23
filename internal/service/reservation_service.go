@@ -141,7 +141,6 @@ func (s *MarketService) StartSettlement(bankID, reservationID uint64, callbackUR
 	if err != nil {
 		return nil, err
 	}
-	ticker, _ := s.resolveListing(res.ListingID)
 	deadline := time.Now().UTC().Add(timeout)
 	settlement := &model.ProtocolSettlement{
 		BankID:          bankID,
@@ -149,7 +148,7 @@ func (s *MarketService) StartSettlement(bankID, reservationID uint64, callbackUR
 		ReservationID:   &res.ID,
 		Deadline:        &deadline,
 		Direction:       res.Direction,
-		Ticker:          ticker,
+		Ticker:          s.tickerOf(res.ListingID),
 		Quantity:        res.TotalQuantity,
 		Price:           res.TotalPrice.DivRound(decimal.NewFromInt(res.TotalQuantity), 8), // average over all matches
 		TotalCost:       res.TotalPrice,

@@ -176,6 +176,9 @@ func TestBuySettlementDeliversStockAndWaitsForPayment(t *testing.T) {
 		t.Fatal(err)
 	}
 	testutil.WantDecimal(t, "total cost", res.TotalCost, "704")
+	if res.SecuritiesDelta != "+7" || res.CostDelta != "-704.00" {
+		t.Errorf("deltas %s and %s", res.SecuritiesDelta, res.CostDelta)
+	}
 	if err := client.Confirm(res.ReservationID, back.URL); err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +284,7 @@ func TestStandingOrderOverREST(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Status != "partial" || got.FilledQuantity != 4 || len(got.Fills) != 1 {
+	if got.Status != "partial" || got.FilledQuantity != 4 || len(got.Fills) != 1 || got.SecuritiesDelta != "+4" || got.CostDelta != "-400.00" {
 		t.Errorf("unexpected order: %+v", got)
 	}
 	if err := client.CancelOrder(order.OrderID); err != nil {

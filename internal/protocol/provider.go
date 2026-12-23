@@ -194,15 +194,16 @@ func (h *ProviderHandler) reserve(bankID, exchangeID uint64, req ReserveRequest)
 		matches = append(matches, ReserveMatch{Price: m.Price, Quantity: m.Quantity})
 	}
 	return &ReserveResponse{
-		ReservationID: result.ReservationID,
-		Direction:     result.Direction,
-		Ticker:        req.Ticker,
-		ListingID:     listing.ID,
-		Quantity:      result.TotalQuantity,
-		Price:         result.TotalPrice.DivRound(decimal.NewFromInt(result.TotalQuantity), 8),
-		TotalCost:     result.TotalPrice,
-		ExpiresAt:     result.ExpiresAt,
-		Matches:       matches,
+		ReservationID:   result.ReservationID,
+		Direction:       result.Direction,
+		Ticker:          req.Ticker,
+		ListingID:       listing.ID,
+		Quantity:        result.TotalQuantity,
+		Price:           result.TotalPrice.DivRound(decimal.NewFromInt(result.TotalQuantity), 8),
+		TotalCost:       result.TotalPrice,
+		ExpiresAt:       result.ExpiresAt,
+		Matches:         matches,
+		SecuritiesDelta: result.SecuritiesDelta, CostDelta: result.CostDelta,
 	}, nil
 }
 
@@ -326,6 +327,6 @@ func orderResponse(o *service.BankOrderResult) *OrderResponse {
 		OrderID: o.OrderID, Status: o.Status, Direction: o.Direction, OrderType: o.OrderType,
 		Ticker: o.Ticker, ListingID: o.ListingID, Quantity: o.Quantity, FilledQuantity: o.FilledQuantity,
 		RemainingQuantity: o.RemainingQuantity, LimitValue: o.LimitValue, StopValue: o.StopValue,
-		Fills: fills, TotalFilledCost: o.TotalFilledCost,
+		Fills: fills, TotalFilledCost: o.TotalFilledCost, SecuritiesDelta: o.SecuritiesDelta, CostDelta: o.CostDelta,
 	}
 }

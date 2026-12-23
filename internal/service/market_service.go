@@ -74,7 +74,6 @@ type ReserveResult struct {
 	ListingID       uint64          `json:"listing_id"`
 	Direction       string          `json:"direction"`
 	Ticker          string          `json:"ticker"`
-	ExchangeName    string          `json:"exchange_name"`
 	TotalQuantity   int64           `json:"total_quantity"`
 	TotalPrice      decimal.Decimal `json:"total_price"`
 	ExpiresAt       time.Time       `json:"expires_at"`
@@ -197,7 +196,7 @@ func (s *MarketService) Reserve(bankID, listingID uint64, direction string, quan
 		return nil, err
 	}
 	book.Publish(listingID)
-	result.Ticker, result.ExchangeName = s.resolveListing(listingID)
+	result.Ticker = s.tickerOf(listingID)
 	return result, nil
 }
 
@@ -240,10 +239,8 @@ type FillResult struct {
 
 type BankOrderResult struct {
 	OrderID           uint64           `json:"order_id"`
-	BankID            uint64           `json:"bank_id"`
 	ListingID         uint64           `json:"listing_id"`
 	Ticker            string           `json:"ticker"`
-	ExchangeName      string           `json:"exchange_name"`
 	Status            string           `json:"status"`
 	Direction         string           `json:"direction"`
 	OrderType         string           `json:"order_type"`
@@ -252,13 +249,10 @@ type BankOrderResult struct {
 	RemainingQuantity int64            `json:"remaining_quantity"`
 	LimitValue        *decimal.Decimal `json:"limit_value,omitempty"`
 	StopValue         *decimal.Decimal `json:"stop_value,omitempty"`
-	AllOrNone         bool             `json:"all_or_none"`
 	Fills             []FillResult     `json:"fills"`
 	TotalFilledCost   string           `json:"total_filled_cost"`
 	SecuritiesDelta   string           `json:"securities_delta"`
 	CostDelta         string           `json:"cost_delta"`
-	CreatedAt         time.Time        `json:"created_at"`
-	UpdatedAt         time.Time        `json:"updated_at"`
 }
 
 // PlaceOrder creates a BankOrder + OrderBookEntry, runs matching, records fills.
@@ -422,14 +416,10 @@ func (s *MarketService) buildOrderResult(order *model.BankOrder, fills []FillRes
 		costDelta = fmt.Sprintf("+%s", totalCost.StringFixed(2))
 	}
 
-	ticker, exchangeName := s.resolveListing(order.ListingID)
-
 	return &BankOrderResult{
 		OrderID:           order.ID,
-		BankID:            order.BankID,
 		ListingID:         order.ListingID,
-		Ticker:            ticker,
-		ExchangeName:      exchangeName,
+		Ticker:            s.tickerOf(order.ListingID),
 		Status:            order.Status,
 		Direction:         order.Direction,
 		OrderType:         order.OrderType,
@@ -438,26 +428,18 @@ func (s *MarketService) buildOrderResult(order *model.BankOrder, fills []FillRes
 		RemainingQuantity: order.Quantity - order.FilledQuantity,
 		LimitValue:        order.LimitValue,
 		StopValue:         order.StopValue,
-		AllOrNone:         order.AllOrNone,
 		Fills:             fills,
 		TotalFilledCost:   totalCost.StringFixed(2),
 		SecuritiesDelta:   securitiesDelta,
 		CostDelta:         costDelta,
-		CreatedAt:         order.CreatedAt,
-		UpdatedAt:         order.UpdatedAt,
 	}
 }
 
-// resolveListing looks up a listing by ID and resolves its ticker and exchange name.
-func (s *MarketService) resolveListing(listingID uint64) (ticker, exchangeName string) {
+// tickerOf returns the ticker of a listing, or "" if it cannot be found.
+func (s *MarketService) tickerOf(listingID uint64) string {
 	var listing model.Listing
 	if s.db.First(&listing, listingID).Error != nil {
-		return "", ""
+		return ""
 	}
-	ticker = repository.NewListingRepository(s.db).Ticker(&listing)
-	var exch model.StockExchange
-	if s.db.First(&exch, listing.ExchangeID).Error == nil {
-		exchangeName = exch.Acronym
-	}
-	return
+	return repository.NewListingRepository(s.db).Ticker(&listing)
 }

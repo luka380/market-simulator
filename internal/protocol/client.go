@@ -141,7 +141,7 @@ func (c *Client) DeliverStock(req ReceiveStockRequest) error {
 	return c.doRequest("POST", "/receive-stock", req, nil)
 }
 
-// SendFillWebhook fires an order-fill webhook to the counterparty (best-effort, errors are ignored).
-func (c *Client) SendFillWebhook(webhook OrderFillWebhook) {
-	_ = c.doRequest("POST", "/webhook/order-fill", webhook, nil)
+// SendFillWebhook tells the owner of an order about a fill.
+func (c *Client) SendFillWebhook(webhook OrderFillWebhook) error {
+	return c.doRequest("POST", "/webhook/order-fill", webhook, nil)
 }

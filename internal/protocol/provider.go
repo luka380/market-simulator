@@ -1,0 +1,272 @@
+package protocol
+
+import (
+	"errors"
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
+
+	"github.com/market-simulator/internal/middleware"
+	"github.com/market-simulator/internal/model"
+	"github.com/market-simulator/internal/service"
+)
+
+// This file holds what the REST and the WebSocket interface have in common, so
+// that both give the same answers.
+
+// apiError is a refused request. WebSocket clients see only code and message.
+type apiError struct {
+	status        int
+	code, message string
+}
+
+func notFound(message string) *apiError {
+	return &apiError{http.StatusNotFound, "not_found", message}
+}
+
+func invalid(message string) *apiError {
+	return &apiError{http.StatusBadRequest, "validation_error", message}
+}
+
+// respond writes the result of a REST request, or its problem if there is one.
+func respond(c *gin.Context, result any, problem *apiError) {
+	if problem != nil {
+		middleware.ApiError(c, problem.status, problem.code, problem.message)
+		return
+	}
+	middleware.ApiSuccess(c, result)
+}
+
+// findStock returns a stock and its listing on an exchange.
+func (h *ProviderHandler) findStock(exchangeID uint64, ticker string) (*model.Stock, *model.Listing, *apiError) {
+	stock, err := h.stockRepo.FindByTicker(ticker)
+	if err != nil {
+		return nil, nil, notFound("stock not found")
+	}
+	listing, err := h.listingRepo.FindBySecurityAndExchange(stock.ID, "stock", exchangeID)
+	if err != nil {
+		return nil, nil, notFound("stock not listed on this exchange")
+	}
+	return stock, listing, nil
+}
+
+func protocolStock(stock *model.Stock, l *model.Listing) ProtocolStock {
+	return ProtocolStock{
+		Ticker: stock.Ticker, Name: stock.Name, Sector: stock.Sector, Price: l.Price,
+		High: l.High, Low: l.Low, Volume: l.Volume, Change: l.Change,
+	}
+}
+
+func (h *ProviderHandler) stockOn(exchangeID uint64, ticker string) (*ProtocolStock, *apiError) {
+	stock, listing, problem := h.findStock(exchangeID, ticker)
+	if problem != nil {
+		return nil, problem
+	}
+	result := protocolStock(stock, listing)
+	return &result, nil
+}
+
+// stocksOn returns the stocks listed on an exchange with their current prices,
+// of one sector unless that is empty.
+func (h *ProviderHandler) stocksOn(exchangeID uint64, sector string) ([]ProtocolStock, error) {
+	listings, err := h.listingRepo.ListByExchange(exchangeID, "stock")
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uint64, len(listings))
+	for i, listing := range listings {
+		ids[i] = listing.SecurityID
+	}
+	byID, err := h.stockRepo.MapByID(ids)
+	if err != nil {
+		return nil, err
+	}
+	stocks := make([]ProtocolStock, 0, len(listings))
+	for _, l := range listings {
+		if stock, ok := byID[l.SecurityID]; ok && (sector == "" || stock.Sector == sector) {
+			stocks = append(stocks, protocolStock(&stock, &l))
+		}
+	}
+	return stocks, nil
+}
+
+// listingsOn returns the listings of an exchange, of one security type unless
+// that is empty.
+func (h *ProviderHandler) listingsOn(exchangeID uint64, securityType string) ([]ProtocolListing, error) {
+	listings, err := h.listingRepo.ListByExchange(exchangeID, securityType)
+	if err != nil {
+		return nil, err
+	}
+	tickers, err := h.listingRepo.Tickers(listings...)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]ProtocolListing, 0, len(listings))
+	for _, l := range listings {
+		result = append(result, ProtocolListing{
+			ListingID: l.ID, Ticker: tickers[l.ID], SecurityType: l.SecurityType,
+			Price: l.Price, High: l.High, Low: l.Low, Volume: l.Volume, Change: l.Change,
+		})
+	}
+	return result, nil
+}
+
+// listingOn returns a listing if it belongs to the exchange.
+func (h *ProviderHandler) listingOn(exchangeID, listingID uint64) (*model.Listing, *apiError) {
+	listing, err := h.listingRepo.GetByID(listingID)
+	if err != nil || listing.ExchangeID != exchangeID {
+		return nil, notFound("listing not found on this exchange")
+	}
+	return listing, nil
+}
+
+// orderBook returns up to depth price levels per side, 20 if depth is zero.
+func (h *ProviderHandler) orderBook(exchangeID, listingID uint64, depth int) (*OrderBookResponse, *apiError) {
+	listing, problem := h.listingOn(exchangeID, listingID)
+	if problem != nil {
+		return nil, problem
+	}
+	if depth <= 0 {
+		depth = defaultOrderBookDepth
+	}
+	depth = min(depth, maxOrderBookDepth)
+	bids, err := h.obRepo.Levels(listingID, "bid", depth)
+	if err != nil {
+		return nil, &apiError{http.StatusInternalServerError, "internal_error", "failed to fetch the order book"}
+	}
+	asks, err := h.obRepo.Levels(listingID, "ask", depth)
+	if err != nil {
+		return nil, &apiError{http.StatusInternalServerError, "internal_error", "failed to fetch the order book"}
+	}
+	book := &OrderBookResponse{
+		ListingID: listingID, Ticker: h.listingRepo.Ticker(listing), MarketPrice: listing.Price,
+		Bids: make([]OrderBookLevel, 0, len(bids)), Asks: make([]OrderBookLevel, 0, len(asks)),
+	}
+	for _, l := range bids {
+		book.Bids = append(book.Bids, OrderBookLevel(l))
+	}
+	for _, l := range asks {
+		book.Asks = append(book.Asks, OrderBookLevel(l))
+	}
+	if len(bids) > 0 && len(asks) > 0 {
+		book.MarketPrice = bids[0].Price.Add(asks[0].Price).Div(decimal.NewFromInt(2))
+		book.Spread = asks[0].Price.Sub(bids[0].Price)
+	}
+	return book, nil
+}
+
+func (h *ProviderHandler) reserve(bankID, exchangeID uint64, req ReserveRequest) (*ReserveResponse, *apiError) {
+	if req.Direction != "buy" && req.Direction != "sell" {
+		return nil, invalid("direction must be 'buy' or 'sell'")
+	}
+	if req.Quantity <= 0 {
+		return nil, invalid("quantity must be positive")
+	}
+	_, listing, problem := h.findStock(exchangeID, req.Ticker)
+	if problem != nil {
+		return nil, problem
+	}
+	result, err := h.marketSvc.Reserve(bankID, listing.ID, req.Direction, req.Quantity)
+	if errors.Is(err, service.ErrInsufficientLiquidity) {
+		return nil, &apiError{http.StatusConflict, "insufficient_quantity", err.Error()}
+	}
+	if err != nil {
+		return nil, &apiError{http.StatusBadRequest, "reserve_failed", err.Error()}
+	}
+	matches := make([]ReserveMatch, 0, len(result.Matches))
+	for _, m := range result.Matches {
+		matches = append(matches, ReserveMatch{Price: m.Price, Quantity: m.Quantity})
+	}
+	return &ReserveResponse{
+		ReservationID: result.ReservationID,
+		Direction:     result.Direction,
+		Ticker:        req.Ticker,
+		ListingID:     listing.ID,
+		Quantity:      result.TotalQuantity,
+		Price:         result.TotalPrice.DivRound(decimal.NewFromInt(result.TotalQuantity), 8),
+		TotalCost:     result.TotalPrice,
+		ExpiresAt:     result.ExpiresAt,
+		Matches:       matches,
+	}, nil
+}
+
+func (h *ProviderHandler) confirm(bankID, reservationID uint64, callbackURL string) (any, *apiError) {
+	err := h.settlements.Start(bankID, reservationID, callbackURL)
+	if errors.Is(err, service.ErrReservationExpired) {
+		return nil, &apiError{http.StatusGone, "reservation_expired", err.Error()}
+	}
+	if err != nil {
+		return nil, &apiError{http.StatusBadRequest, "confirm_failed", err.Error()}
+	}
+	return gin.H{"status": "confirmed", "settlement": "in_progress"}, nil
+}
+
+// recordPayment books a client's payment for a reservation it confirmed.
+func (h *ProviderHandler) recordPayment(bankID uint64, req *ReceivePaymentRequest) error {
+	if req.Type != "payment" || (req.ReservationID == nil && req.OrderID != nil) {
+		return nil // reversals and standing orders are only acknowledged
+	}
+	if req.ReservationID == nil {
+		return errors.New("reservation_id is required, it says what is being paid")
+	}
+	if _, _, err := h.marketSvc.GetReservation(bankID, *req.ReservationID); err != nil {
+		return err
+	}
+	return h.settlements.RecordPayment(bankID, *req.ReservationID, req.Amount)
+}
+
+func (h *ProviderHandler) placeOrder(bankID, exchangeID uint64, req OrderRequest) (*OrderResponse, *apiError) {
+	if req.CallbackURL != "" && !IsHTTPURL(req.CallbackURL) {
+		return nil, invalid("callback_url must be an http or https address")
+	}
+	_, listing, problem := h.findStock(exchangeID, req.Ticker)
+	if problem != nil {
+		return nil, problem
+	}
+	result, err := h.marketSvc.PlaceOrder(bankID, service.PlaceOrderRequest{
+		ListingID: listing.ID, Direction: req.Direction, OrderType: req.OrderType, Quantity: req.Quantity,
+		LimitValue: req.LimitValue, StopValue: req.StopValue, AllOrNone: req.AllOrNone, CallbackURL: req.CallbackURL,
+	})
+	if errors.Is(err, service.ErrInvalidOrder) {
+		return nil, invalid(err.Error())
+	}
+	if err != nil {
+		return nil, &apiError{http.StatusBadRequest, "order_failed", err.Error()}
+	}
+	return orderResponse(result), nil
+}
+
+func (h *ProviderHandler) order(bankID, orderID uint64) (*OrderResponse, *apiError) {
+	result, err := h.marketSvc.GetOrder(bankID, orderID)
+	if err != nil {
+		return nil, notFound(err.Error())
+	}
+	return orderResponse(result), nil
+}
+
+func (h *ProviderHandler) cancelOrder(bankID, orderID uint64) (*CancelOrderResponse, *apiError) {
+	if err := h.marketSvc.CancelOrder(bankID, orderID); err != nil {
+		return nil, &apiError{http.StatusBadRequest, "cancel_failed", err.Error()}
+	}
+	order, problem := h.order(bankID, orderID)
+	if problem != nil {
+		return nil, problem
+	}
+	return &CancelOrderResponse{
+		Status: order.Status, FilledQuantity: order.FilledQuantity, RemainingCancelled: order.RemainingQuantity,
+	}, nil
+}
+
+func orderResponse(o *service.BankOrderResult) *OrderResponse {
+	fills := make([]OrderFill, 0, len(o.Fills))
+	for _, f := range o.Fills {
+		fills = append(fills, OrderFill{Price: f.Price, Quantity: f.Quantity, TotalCost: f.TotalCost, FilledAt: f.FilledAt})
+	}
+	return &OrderResponse{
+		OrderID: o.OrderID, Status: o.Status, Direction: o.Direction, OrderType: o.OrderType,
+		Ticker: o.Ticker, ListingID: o.ListingID, Quantity: o.Quantity, FilledQuantity: o.FilledQuantity,
+		RemainingQuantity: o.RemainingQuantity, LimitValue: o.LimitValue, StopValue: o.StopValue,
+		Fills: fills, TotalFilledCost: o.TotalFilledCost,
+	}
+}

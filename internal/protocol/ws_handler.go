@@ -10,7 +10,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
-	"github.com/shopspring/decimal"
 
 	"github.com/market-simulator/internal/repository"
 	"github.com/market-simulator/internal/service"
@@ -28,8 +27,11 @@ const authTimeout = 10 * time.Second
 // maxMessageSize is the largest message a client may send, in bytes.
 const maxMessageSize = 64 << 10
 
-// maxOrderBookDepth limits the orders read per side for one book request.
-const maxOrderBookDepth = 100
+// Price levels per side in the answer to an order book request.
+const (
+	defaultOrderBookDepth = 20
+	maxOrderBookDepth     = 100
+)
 
 // WSRequest is a JSON-RPC style request from the client.
 type WSRequest struct {
@@ -240,7 +242,12 @@ func (h *WSHandler) handleUnsubscribe(wsConn *WSConnection, req *WSRequest) {
 // --- Market Data Methods ---
 
 func (h *WSHandler) handleListStocks(wsConn *WSConnection, req *WSRequest) {
-	stocks, err := h.provider.stocksOn(wsConn.exchangeID)
+	var params struct {
+		Sector string `json:"sector"`
+	}
+	json.Unmarshal(req.Params, &params) // optional params, ignore error
+
+	stocks, err := h.provider.stocksOn(wsConn.exchangeID, params.Sector)
 	if err != nil {
 		h.sendError(wsConn, req.ID, "internal_error", "failed to fetch stocks")
 		return
@@ -257,22 +264,8 @@ func (h *WSHandler) handleGetStock(wsConn *WSConnection, req *WSRequest) {
 		h.sendError(wsConn, req.ID, "validation_error", "ticker required")
 		return
 	}
-
-	stock, err := h.provider.stockRepo.FindByTicker(params.Ticker)
-	if err != nil {
-		h.sendError(wsConn, req.ID, "not_found", "stock not found")
-		return
-	}
-	listing, err := h.provider.listingRepo.FindBySecurityAndExchange(stock.ID, "stock", wsConn.exchangeID)
-	if err != nil {
-		h.sendError(wsConn, req.ID, "not_found", "stock not listed on this exchange")
-		return
-	}
-
-	h.sendResult(wsConn, req.ID, ProtocolStock{
-		Ticker: stock.Ticker, Name: stock.Name, Price: listing.Price,
-		High: listing.High, Low: listing.Low, Volume: listing.Volume, Change: listing.Change,
-	})
+	stock, problem := h.provider.stockOn(wsConn.exchangeID, params.Ticker)
+	h.send(wsConn, req.ID, stock, problem)
 }
 
 func (h *WSHandler) handleListListings(wsConn *WSConnection, req *WSRequest) {
@@ -299,28 +292,8 @@ func (h *WSHandler) handleGetOrderbook(wsConn *WSConnection, req *WSRequest) {
 		h.sendError(wsConn, req.ID, "validation_error", "listing_id required")
 		return
 	}
-	if params.Depth <= 0 {
-		params.Depth = 20
-	}
-	params.Depth = min(params.Depth, maxOrderBookDepth)
-
-	bids, _ := h.provider.obRepo.GetActiveBids(params.ListingID, params.Depth)
-	asks, _ := h.provider.obRepo.GetActiveAsks(params.ListingID, params.Depth)
-
-	bidLevels := aggregateLevels(bids)
-	askLevels := aggregateLevels(asks)
-
-	marketPrice := decimal.Zero
-	spread := decimal.Zero
-	if len(bidLevels) > 0 && len(askLevels) > 0 {
-		marketPrice = bidLevels[0].Price.Add(askLevels[0].Price).Div(decimal.NewFromInt(2))
-		spread = askLevels[0].Price.Sub(bidLevels[0].Price)
-	}
-
-	h.sendResult(wsConn, req.ID, OrderBookResponse{
-		ListingID: params.ListingID, MarketPrice: marketPrice, Spread: spread,
-		Bids: bidLevels, Asks: askLevels,
-	})
+	book, problem := h.provider.orderBook(wsConn.exchangeID, params.ListingID, params.Depth)
+	h.send(wsConn, req.ID, book, problem)
 }
 
 func (h *WSHandler) handleGetHistory(wsConn *WSConnection, req *WSRequest) {
@@ -332,6 +305,11 @@ func (h *WSHandler) handleGetHistory(wsConn *WSConnection, req *WSRequest) {
 	}
 	if err := json.Unmarshal(req.Params, &params); err != nil || params.ListingID == 0 {
 		h.sendError(wsConn, req.ID, "validation_error", "listing_id required")
+		return
+	}
+
+	if _, problem := h.provider.listingOn(wsConn.exchangeID, params.ListingID); problem != nil {
+		h.send(wsConn, req.ID, nil, problem)
 		return
 	}
 
@@ -356,44 +334,8 @@ func (h *WSHandler) handleReserve(wsConn *WSConnection, req *WSRequest) {
 		h.sendError(wsConn, req.ID, "validation_error", err.Error())
 		return
 	}
-	if params.Direction != "buy" && params.Direction != "sell" {
-		h.sendError(wsConn, req.ID, "validation_error", "direction must be 'buy' or 'sell'")
-		return
-	}
-	if params.Quantity <= 0 {
-		h.sendError(wsConn, req.ID, "validation_error", "quantity must be positive")
-		return
-	}
-
-	stock, err := h.provider.stockRepo.FindByTicker(params.Ticker)
-	if err != nil {
-		h.sendError(wsConn, req.ID, "not_found", "stock not found")
-		return
-	}
-	listing, err := h.provider.listingRepo.FindBySecurityAndExchange(stock.ID, "stock", wsConn.exchangeID)
-	if err != nil {
-		h.sendError(wsConn, req.ID, "not_found", "stock not listed on this exchange")
-		return
-	}
-
-	result, err := h.provider.marketSvc.Reserve(wsConn.bankID, listing.ID, params.Direction, params.Quantity)
-	if err != nil {
-		h.sendError(wsConn, req.ID, "insufficient_quantity", err.Error())
-		return
-	}
-
-	var matches []ReserveMatch
-	for _, m := range result.Matches {
-		matches = append(matches, ReserveMatch{Price: m.Price, Quantity: m.Quantity})
-	}
-
-	h.sendResult(wsConn, req.ID, ReserveResponse{
-		ReservationID: result.ReservationID, Direction: params.Direction,
-		Ticker: params.Ticker, ListingID: listing.ID,
-		Quantity:  result.TotalQuantity,
-		Price:     result.TotalPrice.Div(decimal.NewFromInt(result.TotalQuantity)),
-		TotalCost: result.TotalPrice, ExpiresAt: result.ExpiresAt, Matches: matches,
-	})
+	reservation, problem := h.provider.reserve(wsConn.bankID, wsConn.exchangeID, params)
+	h.send(wsConn, req.ID, reservation, problem)
 }
 
 func (h *WSHandler) handleGetReservation(wsConn *WSConnection, req *WSRequest) {
@@ -442,12 +384,8 @@ func (h *WSHandler) handleConfirmReservation(wsConn *WSConnection, req *WSReques
 		return
 	}
 
-	if err := h.provider.settlements.Start(wsConn.bankID, params.ReservationID, params.CallbackURL); err != nil {
-		h.sendError(wsConn, req.ID, "confirm_failed", err.Error())
-		return
-	}
-
-	h.sendResult(wsConn, req.ID, map[string]interface{}{"status": "confirmed", "settlement": "in_progress"})
+	result, problem := h.provider.confirm(wsConn.bankID, params.ReservationID, params.CallbackURL)
+	h.send(wsConn, req.ID, result, problem)
 }
 
 func (h *WSHandler) handleCancelReservation(wsConn *WSConnection, req *WSRequest) {
@@ -473,45 +411,8 @@ func (h *WSHandler) handlePlaceOrder(wsConn *WSConnection, req *WSRequest) {
 		h.sendError(wsConn, req.ID, "validation_error", err.Error())
 		return
 	}
-	stock, err := h.provider.stockRepo.FindByTicker(params.Ticker)
-	if err != nil {
-		h.sendError(wsConn, req.ID, "not_found", "stock not found")
-		return
-	}
-	listing, err := h.provider.listingRepo.FindBySecurityAndExchange(stock.ID, "stock", wsConn.exchangeID)
-	if err != nil {
-		h.sendError(wsConn, req.ID, "not_found", "stock not listed on this exchange")
-		return
-	}
-
-	placeReq := service.PlaceOrderRequest{
-		ListingID: listing.ID, Direction: params.Direction, OrderType: params.OrderType,
-		Quantity: params.Quantity, LimitValue: params.LimitValue, StopValue: params.StopValue,
-		AllOrNone: params.AllOrNone,
-	}
-
-	result, err := h.provider.marketSvc.PlaceOrder(wsConn.bankID, placeReq)
-	if errors.Is(err, service.ErrInvalidOrder) {
-		h.sendError(wsConn, req.ID, "validation_error", err.Error())
-		return
-	}
-	if err != nil {
-		h.sendError(wsConn, req.ID, "order_failed", err.Error())
-		return
-	}
-
-	var fills []OrderFill
-	for _, f := range result.Fills {
-		fills = append(fills, OrderFill{Price: f.Price, Quantity: f.Quantity, TotalCost: f.TotalCost, FilledAt: f.FilledAt})
-	}
-
-	h.sendResult(wsConn, req.ID, OrderResponse{
-		OrderID: result.OrderID, Status: result.Status, Direction: result.Direction,
-		OrderType: result.OrderType, Ticker: params.Ticker, ListingID: listing.ID,
-		Quantity: result.Quantity, FilledQuantity: result.FilledQuantity,
-		RemainingQuantity: result.RemainingQuantity, LimitValue: result.LimitValue,
-		StopValue: result.StopValue, Fills: fills, TotalFilledCost: result.TotalFilledCost,
-	})
+	order, problem := h.provider.placeOrder(wsConn.bankID, wsConn.exchangeID, params)
+	h.send(wsConn, req.ID, order, problem)
 }
 
 func (h *WSHandler) handleGetOrder(wsConn *WSConnection, req *WSRequest) {
@@ -523,24 +424,8 @@ func (h *WSHandler) handleGetOrder(wsConn *WSConnection, req *WSRequest) {
 		return
 	}
 
-	result, err := h.provider.marketSvc.GetOrder(wsConn.bankID, params.OrderID)
-	if err != nil {
-		h.sendError(wsConn, req.ID, "not_found", err.Error())
-		return
-	}
-
-	var fills []OrderFill
-	for _, f := range result.Fills {
-		fills = append(fills, OrderFill{Price: f.Price, Quantity: f.Quantity, TotalCost: f.TotalCost, FilledAt: f.FilledAt})
-	}
-
-	h.sendResult(wsConn, req.ID, OrderResponse{
-		OrderID: result.OrderID, Status: result.Status, Direction: result.Direction,
-		OrderType: result.OrderType, Ticker: result.Ticker, ListingID: result.ListingID,
-		Quantity: result.Quantity, FilledQuantity: result.FilledQuantity,
-		RemainingQuantity: result.RemainingQuantity, LimitValue: result.LimitValue,
-		StopValue: result.StopValue, Fills: fills, TotalFilledCost: result.TotalFilledCost,
-	})
+	order, problem := h.provider.order(wsConn.bankID, params.OrderID)
+	h.send(wsConn, req.ID, order, problem)
 }
 
 func (h *WSHandler) handleCancelOrder(wsConn *WSConnection, req *WSRequest) {
@@ -552,12 +437,8 @@ func (h *WSHandler) handleCancelOrder(wsConn *WSConnection, req *WSRequest) {
 		return
 	}
 
-	if err := h.provider.marketSvc.CancelOrder(wsConn.bankID, params.OrderID); err != nil {
-		h.sendError(wsConn, req.ID, "cancel_failed", err.Error())
-		return
-	}
-
-	h.sendResult(wsConn, req.ID, map[string]interface{}{"status": "cancelled"})
+	result, problem := h.provider.cancelOrder(wsConn.bankID, params.OrderID)
+	h.send(wsConn, req.ID, result, problem)
 }
 
 // --- Settlement Methods ---
@@ -587,6 +468,15 @@ func (h *WSHandler) handleReceivePayment(wsConn *WSConnection, req *WSRequest) {
 }
 
 // --- Helpers ---
+
+// send answers with the result, or with the problem if there is one.
+func (h *WSHandler) send(wsConn *WSConnection, id uint64, result any, problem *apiError) {
+	if problem != nil {
+		h.sendError(wsConn, id, problem.code, problem.message)
+		return
+	}
+	h.sendResult(wsConn, id, result)
+}
 
 func (h *WSHandler) sendResult(wsConn *WSConnection, id uint64, result interface{}) {
 	resp := WSResponse{ID: id, Result: result}

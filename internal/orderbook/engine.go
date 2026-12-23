@@ -3,7 +3,6 @@ package orderbook
 import (
 	"errors"
 	"fmt"
-	"log"
 	"sync"
 	"time"
 
@@ -27,8 +26,10 @@ type Engine struct {
 	agentRepo   *repository.AgentRepository
 	locks       sync.Map // map[uint64]*sync.Mutex — per-listing locks
 
-	// onTrade, if set, is called for every executed trade after it is committed.
-	onTrade func(model.Trade)
+	// Listeners, called after a change is committed. See events.go.
+	onTrade          func(model.Trade)
+	onBookChange     func(listingID uint64, changes []BookChange)
+	onOrderCancelled func(model.BankOrder)
 }
 
 // priceScale is the number of decimals stored for prices (numeric(18,8)).
@@ -107,13 +108,6 @@ func (e *Engine) upsertAgentHoldingInTx(tx *gorm.DB, agentID, listingID uint64, 
 	newQty := existing.Quantity + qty
 	newAvg := totalCost.Div(decimal.NewFromInt(newQty))
 	return tx.Model(&existing).Updates(map[string]interface{}{"quantity": newQty, "avg_buy_price": newAvg}).Error
-}
-
-// OnTrade registers a listener that receives every committed trade, whatever
-// caused it: an agent, a bank order, a triggered stop or a confirmed
-// reservation. Call it before trading starts.
-func (e *Engine) OnTrade(listener func(model.Trade)) {
-	e.onTrade = listener
 }
 
 // Matchable returns the resting orders an incoming order can trade against,
@@ -214,19 +208,6 @@ func recordBankFill(tx *gorm.DB, bankOrderID uint64, trade *model.Trade) error {
 	return repository.SaveVersioned(tx, &order)
 }
 
-// PublishTrades updates the listing's price and notifies the trade listener.
-// Call it after the trades are committed, while holding the listing's lock.
-func (e *Engine) PublishTrades(trades []model.Trade) {
-	for _, trade := range trades {
-		if err := e.UpdateListingPrice(trade.ListingID, trade.Price, trade.Quantity); err != nil {
-			log.Printf("WARN: update price of listing %d: %v", trade.ListingID, err)
-		}
-		if e.onTrade != nil {
-			e.onTrade(trade)
-		}
-	}
-}
-
 // SubmitOrder inserts an order into the book and immediately attempts to match
 // it against opposing resting orders using price-time priority.
 //
@@ -237,8 +218,13 @@ func (e *Engine) SubmitOrder(entry *model.OrderBookEntry) (*model.OrderBookEntry
 	mu := e.getLock(entry.ListingID)
 	mu.Lock()
 	defer mu.Unlock()
+	return e.submitLocked(entry)
+}
 
+// submitLocked is SubmitOrder for callers that hold the listing's lock.
+func (e *Engine) submitLocked(entry *model.OrderBookEntry) (*model.OrderBookEntry, []model.Trade, error) {
 	var trades []model.Trade
+	book := e.NewBookChanges()
 	err := e.db.Transaction(func(tx *gorm.DB) error {
 		isMarketOrder := entry.OrderType == "market"
 		isStopOrder := entry.OrderType == "stop" || entry.OrderType == "stop_limit"
@@ -325,9 +311,11 @@ func (e *Engine) SubmitOrder(entry *model.OrderBookEntry) (*model.OrderBookEntry
 			if err := e.SettleFill(tx, entry, &trade); err != nil {
 				return err
 			}
+			book.Before(f.Entry)
 			if err := e.SettleFill(tx, f.Entry, &trade); err != nil {
 				return err
 			}
+			book.After(f.Entry)
 		}
 
 		if entry.AgentID != nil && isMarketOrder && entry.RemainingQuantity > 0 {
@@ -341,7 +329,9 @@ func (e *Engine) SubmitOrder(entry *model.OrderBookEntry) (*model.OrderBookEntry
 		return entry, nil, err
 	}
 
+	book.After(entry)
 	e.PublishTrades(trades)
+	book.Publish(entry.ListingID)
 	return entry, trades, nil
 }
 
@@ -439,6 +429,7 @@ func (e *Engine) CancelStaleAgentOrder(listingID, entryID uint64) (cancelled boo
 	mu := e.getLock(listingID)
 	mu.Lock()
 	defer mu.Unlock()
+	book := e.NewBookChanges()
 	err = e.db.Transaction(func(tx *gorm.DB) error {
 		var entry model.OrderBookEntry
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&entry, entryID).Error; err != nil {
@@ -450,9 +441,14 @@ func (e *Engine) CancelStaleAgentOrder(listingID, entryID uint64) (cancelled boo
 		if err := e.UnlockAgentOrder(tx, &entry); err != nil {
 			return err
 		}
+		book.Before(&entry)
 		entry.Status = "cancelled"
 		cancelled = true
 		return repository.SaveVersioned(tx, &entry)
 	})
-	return cancelled && err == nil, err
+	if err != nil {
+		return false, err
+	}
+	book.Publish(listingID)
+	return cancelled, nil
 }

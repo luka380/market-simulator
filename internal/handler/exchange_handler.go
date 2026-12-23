@@ -60,7 +60,7 @@ func (h *ExchangeHandler) ListListings(c *gin.Context) {
 		return
 	}
 
-	page, perPage := parsePage(c)
+	page, perPage := middleware.Page(c)
 	securityType := c.Query("security_type")
 
 	filters := repository.ListingFilters{

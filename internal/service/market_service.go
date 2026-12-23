@@ -24,7 +24,18 @@ type MarketService struct {
 	resRepo       *repository.ReservationRepository
 	bankOrderRepo *repository.BankOrderRepository
 	resTTL        time.Duration
+
+	onReservationExpired func(model.Reservation)
 }
+
+var (
+	// ErrInsufficientLiquidity means that the order book holds fewer units than
+	// a client wants to reserve.
+	ErrInsufficientLiquidity = errors.New("insufficient liquidity")
+	// ErrReservationExpired means that the client confirmed or paid too late.
+	ErrReservationExpired = errors.New("reservation has expired")
+	errContractExpired    = errors.New("the contract has expired")
+)
 
 func NewMarketService(
 	engine *orderbook.Engine,
@@ -40,6 +51,24 @@ func NewMarketService(
 		bankOrderRepo: bankOrderRepo,
 		resTTL:        resTTL,
 	}
+}
+
+// OnReservationExpired registers a listener for reservations that ran out before
+// they were confirmed. Call it before StartExpiryLoop.
+func (s *MarketService) OnReservationExpired(listener func(model.Reservation)) {
+	s.onReservationExpired = listener
+}
+
+// checkTradable refuses contracts that have expired.
+func checkTradable(db *gorm.DB, listingID uint64) error {
+	var listing model.Listing
+	if err := db.Select("id", "expired_at").First(&listing, listingID).Error; err != nil {
+		return fmt.Errorf("load listing: %w", err)
+	}
+	if listing.ExpiredAt != nil {
+		return errContractExpired
+	}
+	return nil
 }
 
 type ReserveResult struct {
@@ -71,7 +100,11 @@ func (s *MarketService) Reserve(bankID, listingID uint64, direction string, quan
 	defer mu.Unlock()
 
 	var result *ReserveResult
+	book := s.engine.NewBookChanges()
 	err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := checkTradable(tx, listingID); err != nil {
+			return err
+		}
 		incoming := "bid"
 		if direction == "sell" {
 			incoming = "ask"
@@ -82,7 +115,7 @@ func (s *MarketService) Reserve(bankID, listingID uint64, direction string, quan
 		}
 		fills, available := orderbook.PlanFills(opposites, quantity)
 		if available < quantity {
-			return fmt.Errorf("insufficient liquidity: need %d, available %d", quantity, available)
+			return fmt.Errorf("%w: need %d, available %d", ErrInsufficientLiquidity, quantity, available)
 		}
 
 		// Create reservation
@@ -108,6 +141,7 @@ func (s *MarketService) Reserve(bankID, listingID uint64, direction string, quan
 			opp, matchQty := f.Entry, f.Quantity
 
 			// Mark entry as reserved
+			book.Before(opp)
 			opp.Status = "reserved"
 			opp.ReservedUntil = &expiresAt
 			if err := repository.SaveVersioned(tx, opp); err != nil {
@@ -164,6 +198,7 @@ func (s *MarketService) Reserve(bankID, listingID uint64, direction string, quan
 	if err != nil {
 		return nil, err
 	}
+	book.Publish(listingID)
 	result.Ticker, result.ExchangeName = s.resolveListing(listingID)
 	return result, nil
 }
@@ -208,6 +243,7 @@ func (s *MarketService) moveReservation(bankID, reservationID uint64, m move) er
 	mu.Lock()
 	defer mu.Unlock()
 
+	book := s.engine.NewBookChanges()
 	err = s.db.Transaction(func(tx *gorm.DB) error {
 		var reservation model.Reservation
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&reservation, reservationID).Error; err != nil {
@@ -217,7 +253,7 @@ func (s *MarketService) moveReservation(bankID, reservationID uint64, m move) er
 			return fmt.Errorf("reservation status is %s, expected %s", reservation.Status, strings.Join(m.from, " or "))
 		}
 		if (m.to == statusSettling || m.to == statusConfirmed) && time.Now().After(reservation.ExpiresAt) {
-			return errors.New("reservation has expired")
+			return ErrReservationExpired
 		}
 
 		var matches []model.ReservationMatch
@@ -234,6 +270,7 @@ func (s *MarketService) moveReservation(bankID, reservationID uint64, m move) er
 			if err := m.entry(tx, &reservation, &matches[i], &entry); err != nil {
 				return err
 			}
+			book.After(&entry) // it was reserved before, so not in the book
 		}
 		if m.finish != nil {
 			if err := m.finish(tx, &reservation); err != nil {
@@ -248,6 +285,7 @@ func (s *MarketService) moveReservation(bankID, reservationID uint64, m move) er
 	if m.afterCommit != nil {
 		m.afterCommit()
 	}
+	book.Publish(res.ListingID)
 	return nil
 }
 
@@ -369,9 +407,19 @@ func (s *MarketService) ExpireReservations() error {
 		m := move{from: []string{statusPending}, to: statusExpired, entry: releaseEntry}
 		if err := s.moveReservation(res.BankID, res.ID, m); err != nil {
 			log.Printf("WARN: expire reservation %d: %v", res.ID, err)
+			continue
+		}
+		if s.onReservationExpired != nil {
+			res.Status = statusExpired
+			s.onReservationExpired(res)
 		}
 	}
 	return nil
+}
+
+// ReservationByID returns a reservation of any bank.
+func (s *MarketService) ReservationByID(id uint64) (*model.Reservation, error) {
+	return s.resRepo.GetByID(id)
 }
 
 // GetReservation returns a reservation with its matches.
@@ -398,6 +446,8 @@ type PlaceOrderRequest struct {
 	LimitValue *decimal.Decimal `json:"limit_value"`
 	StopValue  *decimal.Decimal `json:"stop_value"`
 	AllOrNone  bool             `json:"all_or_none"`
+	// CallbackURL, if set, is called for every fill of the order.
+	CallbackURL string `json:"callback_url"`
 }
 
 type FillResult struct {
@@ -437,6 +487,10 @@ func (s *MarketService) PlaceOrder(bankID uint64, req PlaceOrderRequest) (*BankO
 		return nil, err
 	}
 
+	if err := checkTradable(s.db, req.ListingID); err != nil {
+		return nil, err
+	}
+
 	// 1. Create BankOrder record
 	bankOrder := &model.BankOrder{
 		BankID:         bankID,
@@ -448,6 +502,7 @@ func (s *MarketService) PlaceOrder(bankID uint64, req PlaceOrderRequest) (*BankO
 		LimitValue:     req.LimitValue,
 		StopValue:      req.StopValue,
 		AllOrNone:      req.AllOrNone,
+		CallbackURL:    req.CallbackURL,
 		Status:         "active",
 	}
 	if err := s.bankOrderRepo.Create(bankOrder); err != nil {
@@ -525,7 +580,8 @@ func (s *MarketService) CancelOrder(bankID, orderID uint64) error {
 	mu.Lock()
 	defer mu.Unlock()
 
-	return s.db.Transaction(func(tx *gorm.DB) error {
+	book := s.engine.NewBookChanges()
+	err = s.db.Transaction(func(tx *gorm.DB) error {
 		// Re-read under the lock: the order may have been filled meanwhile.
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(order, orderID).Error; err != nil {
 			return err
@@ -543,6 +599,7 @@ func (s *MarketService) CancelOrder(bankID, orderID uint64) error {
 			if entries[i].Status == "reserved" {
 				return errors.New("order is reserved by a buyer or seller, try again after the reservation ends")
 			}
+			book.Before(&entries[i])
 			entries[i].Status = "cancelled"
 			if err := repository.SaveVersioned(tx, &entries[i]); err != nil {
 				return err
@@ -551,6 +608,12 @@ func (s *MarketService) CancelOrder(bankID, orderID uint64) error {
 		order.Status = "cancelled"
 		return repository.SaveVersioned(tx, order)
 	})
+	if err != nil {
+		return err
+	}
+	book.Publish(order.ListingID)
+	s.engine.PublishOrderCancelled(*order)
+	return nil
 }
 
 // ListOrders returns bank orders with filters.

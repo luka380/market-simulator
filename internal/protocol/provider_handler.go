@@ -7,10 +7,8 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
-	"github.com/shopspring/decimal"
 
 	"github.com/market-simulator/internal/middleware"
-	"github.com/market-simulator/internal/model"
 	"github.com/market-simulator/internal/repository"
 	"github.com/market-simulator/internal/service"
 )
@@ -59,7 +57,8 @@ func parseExchangeID(c *gin.Context) (uint64, bool) {
 // Market data endpoints
 // ---------------------------------------------------------------------------
 
-// ListStocks returns all stocks listed on the given exchange.
+// ListStocks returns the stocks listed on the given exchange. It returns all of
+// them, or one page if the request has a page or per_page parameter.
 // GET /exchanges/:exchange_id/protocol/stocks
 func (h *ProviderHandler) ListStocks(c *gin.Context) {
 	exchangeID, ok := parseExchangeID(c)
@@ -67,13 +66,19 @@ func (h *ProviderHandler) ListStocks(c *gin.Context) {
 		return
 	}
 
-	stocks, err := h.stocksOn(exchangeID)
+	stocks, err := h.stocksOn(exchangeID, c.Query("sector"))
 	if err != nil {
 		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", "failed to fetch stocks")
 		return
 	}
-
-	middleware.ApiSuccess(c, stocks)
+	if c.Query("page") == "" && c.Query("per_page") == "" {
+		middleware.ApiSuccess(c, stocks)
+		return
+	}
+	page, perPage := middleware.Page(c)
+	total := len(stocks)
+	from := min((page-1)*perPage, total)
+	middleware.ApiSuccessPaginated(c, stocks[from:min(from+perPage, total)], page, perPage, int64(total))
 }
 
 // GetStock returns a single stock by ticker on the given exchange.
@@ -83,29 +88,8 @@ func (h *ProviderHandler) GetStock(c *gin.Context) {
 	if !ok {
 		return
 	}
-
-	ticker := c.Param("ticker")
-	stock, err := h.stockRepo.FindByTicker(ticker)
-	if err != nil {
-		middleware.ApiError(c, http.StatusNotFound, "not_found", "stock not found")
-		return
-	}
-
-	listing, err := h.listingRepo.FindBySecurityAndExchange(stock.ID, "stock", exchangeID)
-	if err != nil {
-		middleware.ApiError(c, http.StatusNotFound, "not_found", "stock not listed on this exchange")
-		return
-	}
-
-	middleware.ApiSuccess(c, ProtocolStock{
-		Ticker: stock.Ticker,
-		Name:   stock.Name,
-		Price:  listing.Price,
-		High:   listing.High,
-		Low:    listing.Low,
-		Volume: listing.Volume,
-		Change: listing.Change,
-	})
+	stock, problem := h.stockOn(exchangeID, c.Param("ticker"))
+	respond(c, stock, problem)
 }
 
 // ListListings returns all listings on the given exchange, optionally filtered by security_type.
@@ -128,94 +112,30 @@ func (h *ProviderHandler) ListListings(c *gin.Context) {
 // GetOrderBook returns the aggregated order book for a listing.
 // GET /exchanges/:exchange_id/protocol/listings/:listing_id/orderbook
 func (h *ProviderHandler) GetOrderBook(c *gin.Context) {
-	_, ok := parseExchangeID(c)
+	exchangeID, ok := parseExchangeID(c)
 	if !ok {
 		return
 	}
-
 	listingID, err := strconv.ParseUint(c.Param("listing_id"), 10, 64)
 	if err != nil {
 		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "invalid listing_id")
 		return
 	}
-
-	listing, err := h.listingRepo.GetByID(listingID)
-	if err != nil {
-		middleware.ApiError(c, http.StatusNotFound, "not_found", "listing not found")
-		return
-	}
-
-	bids, err := h.obRepo.GetActiveBids(listingID, maxOrderBookDepth)
-	if err != nil {
-		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", "failed to fetch bids")
-		return
-	}
-
-	asks, err := h.obRepo.GetActiveAsks(listingID, maxOrderBookDepth)
-	if err != nil {
-		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", "failed to fetch asks")
-		return
-	}
-
-	bidLevels := aggregateLevels(bids)
-	askLevels := aggregateLevels(asks)
-
-	// Compute market price and spread
-	marketPrice := listing.Price
-	spread := decimal.Zero
-	if len(bidLevels) > 0 && len(askLevels) > 0 {
-		spread = askLevels[0].Price.Sub(bidLevels[0].Price)
-	}
-
-	// Resolve ticker for response
-	ticker := h.listingRepo.Ticker(listing)
-
-	middleware.ApiSuccess(c, OrderBookResponse{
-		ListingID:   listingID,
-		Ticker:      ticker,
-		MarketPrice: marketPrice,
-		Spread:      spread,
-		Bids:        bidLevels,
-		Asks:        askLevels,
-	})
-}
-
-// aggregateLevels groups order book entries by price into aggregated levels.
-func aggregateLevels(entries []model.OrderBookEntry) []OrderBookLevel {
-	if len(entries) == 0 {
-		return []OrderBookLevel{}
-	}
-
-	levelMap := make(map[string]*OrderBookLevel)
-	var order []string
-
-	for _, e := range entries {
-		if e.Price == nil {
-			continue
-		}
-		key := e.Price.String()
-		if lvl, exists := levelMap[key]; exists {
-			lvl.TotalQuantity += e.RemainingQuantity
-		} else {
-			levelMap[key] = &OrderBookLevel{
-				Price:         *e.Price,
-				TotalQuantity: e.RemainingQuantity,
-			}
-			order = append(order, key)
+	depth := 0
+	if text := c.Query("depth"); text != "" {
+		if depth, err = strconv.Atoi(text); err != nil || depth < 1 {
+			middleware.ApiError(c, http.StatusBadRequest, "validation_error", "depth must be a positive number")
+			return
 		}
 	}
-
-	levels := make([]OrderBookLevel, 0, len(order))
-	for _, key := range order {
-		levels = append(levels, *levelMap[key])
-	}
-	return levels
+	book, problem := h.orderBook(exchangeID, listingID, depth)
+	respond(c, book, problem)
 }
 
 // GetHistory returns candle data for a listing.
 // GET /exchanges/:exchange_id/protocol/listings/:listing_id/history
 func (h *ProviderHandler) GetHistory(c *gin.Context) {
-	_, ok := parseExchangeID(c)
+	exchangeID, ok := parseExchangeID(c)
 	if !ok {
 		return
 	}
@@ -223,6 +143,10 @@ func (h *ProviderHandler) GetHistory(c *gin.Context) {
 	listingID, err := strconv.ParseUint(c.Param("listing_id"), 10, 64)
 	if err != nil {
 		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "invalid listing_id")
+		return
+	}
+	if _, problem := h.listingOn(exchangeID, listingID); problem != nil {
+		respond(c, nil, problem)
 		return
 	}
 
@@ -251,61 +175,13 @@ func (h *ProviderHandler) Reserve(c *gin.Context) {
 	if !ok {
 		return
 	}
-	bankID := c.MustGet("bank_id").(uint64)
-
 	var req ReserveRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		middleware.ApiError(c, http.StatusBadRequest, "validation_error", err.Error())
 		return
 	}
-
-	if req.Direction != "buy" && req.Direction != "sell" {
-		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "direction must be 'buy' or 'sell'")
-		return
-	}
-	if req.Quantity <= 0 {
-		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "quantity must be positive")
-		return
-	}
-
-	// Resolve ticker to listing on this exchange
-	stock, err := h.stockRepo.FindByTicker(req.Ticker)
-	if err != nil {
-		middleware.ApiError(c, http.StatusNotFound, "not_found", "stock not found")
-		return
-	}
-	listing, err := h.listingRepo.FindBySecurityAndExchange(stock.ID, "stock", exchangeID)
-	if err != nil {
-		middleware.ApiError(c, http.StatusNotFound, "not_found", "stock not listed on this exchange")
-		return
-	}
-
-	result, err := h.marketSvc.Reserve(bankID, listing.ID, req.Direction, req.Quantity)
-	if err != nil {
-		middleware.ApiError(c, http.StatusBadRequest, "reserve_failed", err.Error())
-		return
-	}
-
-	// Convert matches
-	matches := make([]ReserveMatch, 0, len(result.Matches))
-	for _, m := range result.Matches {
-		matches = append(matches, ReserveMatch{
-			Price:    m.Price,
-			Quantity: m.Quantity,
-		})
-	}
-
-	middleware.ApiSuccess(c, ReserveResponse{
-		ReservationID: result.ReservationID,
-		Direction:     result.Direction,
-		Ticker:        req.Ticker,
-		ListingID:     listing.ID,
-		Quantity:      result.TotalQuantity,
-		Price:         result.TotalPrice,
-		TotalCost:     result.TotalPrice,
-		ExpiresAt:     result.ExpiresAt,
-		Matches:       matches,
-	})
+	reservation, problem := h.reserve(c.MustGet("bank_id").(uint64), exchangeID, req)
+	respond(c, reservation, problem)
 }
 
 // GetReservation returns a reservation and its matches.
@@ -372,26 +248,8 @@ func (h *ProviderHandler) ConfirmReservation(c *gin.Context) {
 		return
 	}
 
-	if err := h.settlements.Start(bankID, resID, req.CallbackURL); err != nil {
-		middleware.ApiError(c, http.StatusBadRequest, "confirm_failed", err.Error())
-		return
-	}
-
-	middleware.ApiSuccess(c, gin.H{"status": "confirmed", "settlement": "in_progress"})
-}
-
-// recordPayment books a client's payment for a reservation it confirmed.
-func (h *ProviderHandler) recordPayment(bankID uint64, req *ReceivePaymentRequest) error {
-	if req.Type != "payment" || (req.ReservationID == nil && req.OrderID != nil) {
-		return nil // reversals and standing orders are only acknowledged
-	}
-	if req.ReservationID == nil {
-		return errors.New("reservation_id is required, it says what is being paid")
-	}
-	if _, _, err := h.marketSvc.GetReservation(bankID, *req.ReservationID); err != nil {
-		return err
-	}
-	return h.settlements.RecordPayment(bankID, *req.ReservationID, req.Amount)
+	result, problem := h.confirm(bankID, resID, req.CallbackURL)
+	respond(c, result, problem)
 }
 
 // CancelReservation cancels a pending reservation.
@@ -424,70 +282,17 @@ func (h *ProviderHandler) PlaceOrder(c *gin.Context) {
 	if !ok {
 		return
 	}
-	bankID := c.MustGet("bank_id").(uint64)
-
 	var req OrderRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		middleware.ApiError(c, http.StatusBadRequest, "validation_error", err.Error())
 		return
 	}
-
-	// Resolve ticker to listing on this exchange
-	stock, err := h.stockRepo.FindByTicker(req.Ticker)
-	if err != nil {
-		middleware.ApiError(c, http.StatusNotFound, "not_found", "stock not found")
+	order, problem := h.placeOrder(c.MustGet("bank_id").(uint64), exchangeID, req)
+	if problem != nil {
+		respond(c, nil, problem)
 		return
 	}
-	listing, err := h.listingRepo.FindBySecurityAndExchange(stock.ID, "stock", exchangeID)
-	if err != nil {
-		middleware.ApiError(c, http.StatusNotFound, "not_found", "stock not listed on this exchange")
-		return
-	}
-
-	result, err := h.marketSvc.PlaceOrder(bankID, service.PlaceOrderRequest{
-		ListingID:  listing.ID,
-		Direction:  req.Direction,
-		OrderType:  req.OrderType,
-		Quantity:   req.Quantity,
-		LimitValue: req.LimitValue,
-		StopValue:  req.StopValue,
-		AllOrNone:  req.AllOrNone,
-	})
-	if errors.Is(err, service.ErrInvalidOrder) {
-		middleware.ApiError(c, http.StatusBadRequest, "validation_error", err.Error())
-		return
-	}
-	if err != nil {
-		middleware.ApiError(c, http.StatusBadRequest, "order_failed", err.Error())
-		return
-	}
-
-	// Convert fills
-	fills := make([]OrderFill, 0, len(result.Fills))
-	for _, f := range result.Fills {
-		fills = append(fills, OrderFill{
-			Price:     f.Price,
-			Quantity:  f.Quantity,
-			TotalCost: f.TotalCost,
-			FilledAt:  f.FilledAt,
-		})
-	}
-
-	c.JSON(http.StatusCreated, gin.H{"data": OrderResponse{
-		OrderID:           result.OrderID,
-		Status:            result.Status,
-		Direction:         result.Direction,
-		OrderType:         result.OrderType,
-		Ticker:            req.Ticker,
-		ListingID:         listing.ID,
-		Quantity:          result.Quantity,
-		FilledQuantity:    result.FilledQuantity,
-		RemainingQuantity: result.RemainingQuantity,
-		LimitValue:        result.LimitValue,
-		StopValue:         result.StopValue,
-		Fills:             fills,
-		TotalFilledCost:   result.TotalFilledCost,
-	}})
+	c.JSON(http.StatusCreated, gin.H{"data": order})
 }
 
 // GetOrder returns details of a specific order.
@@ -497,46 +302,13 @@ func (h *ProviderHandler) GetOrder(c *gin.Context) {
 	if !ok {
 		return
 	}
-	bankID := c.MustGet("bank_id").(uint64)
-
 	orderID, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	if err != nil {
 		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "invalid order id")
 		return
 	}
-
-	result, err := h.marketSvc.GetOrder(bankID, orderID)
-	if err != nil {
-		middleware.ApiError(c, http.StatusNotFound, "not_found", err.Error())
-		return
-	}
-
-	// Convert fills
-	fills := make([]OrderFill, 0, len(result.Fills))
-	for _, f := range result.Fills {
-		fills = append(fills, OrderFill{
-			Price:     f.Price,
-			Quantity:  f.Quantity,
-			TotalCost: f.TotalCost,
-			FilledAt:  f.FilledAt,
-		})
-	}
-
-	middleware.ApiSuccess(c, OrderResponse{
-		OrderID:           result.OrderID,
-		Status:            result.Status,
-		Direction:         result.Direction,
-		OrderType:         result.OrderType,
-		Ticker:            result.Ticker,
-		ListingID:         result.ListingID,
-		Quantity:          result.Quantity,
-		FilledQuantity:    result.FilledQuantity,
-		RemainingQuantity: result.RemainingQuantity,
-		LimitValue:        result.LimitValue,
-		StopValue:         result.StopValue,
-		Fills:             fills,
-		TotalFilledCost:   result.TotalFilledCost,
-	})
+	order, problem := h.order(c.MustGet("bank_id").(uint64), orderID)
+	respond(c, order, problem)
 }
 
 // CancelOrder cancels an active order.
@@ -554,61 +326,8 @@ func (h *ProviderHandler) CancelOrder(c *gin.Context) {
 		return
 	}
 
-	if err := h.marketSvc.CancelOrder(bankID, orderID); err != nil {
-		middleware.ApiError(c, http.StatusBadRequest, "cancel_failed", err.Error())
-		return
-	}
-
-	middleware.ApiSuccess(c, gin.H{"status": "cancelled"})
-}
-
-// stocksOn returns every stock listed on an exchange with its current price.
-func (h *ProviderHandler) stocksOn(exchangeID uint64) ([]ProtocolStock, error) {
-	listings, err := h.listingRepo.ListByExchange(exchangeID, "stock")
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]uint64, len(listings))
-	for i, listing := range listings {
-		ids[i] = listing.SecurityID
-	}
-	byID, err := h.stockRepo.MapByID(ids)
-	if err != nil {
-		return nil, err
-	}
-	stocks := make([]ProtocolStock, 0, len(listings))
-	for _, l := range listings {
-		stock, ok := byID[l.SecurityID]
-		if !ok {
-			continue
-		}
-		stocks = append(stocks, ProtocolStock{
-			Ticker: stock.Ticker, Name: stock.Name, Price: l.Price,
-			High: l.High, Low: l.Low, Volume: l.Volume, Change: l.Change,
-		})
-	}
-	return stocks, nil
-}
-
-// listingsOn returns the listings of an exchange, of one security type unless
-// that is empty.
-func (h *ProviderHandler) listingsOn(exchangeID uint64, securityType string) ([]ProtocolListing, error) {
-	listings, err := h.listingRepo.ListByExchange(exchangeID, securityType)
-	if err != nil {
-		return nil, err
-	}
-	tickers, err := h.listingRepo.Tickers(listings...)
-	if err != nil {
-		return nil, err
-	}
-	result := make([]ProtocolListing, 0, len(listings))
-	for _, l := range listings {
-		result = append(result, ProtocolListing{
-			ListingID: l.ID, Ticker: tickers[l.ID], SecurityType: l.SecurityType,
-			Price: l.Price, High: l.High, Low: l.Low, Volume: l.Volume, Change: l.Change,
-		})
-	}
-	return result, nil
+	result, problem := h.cancelOrder(bankID, orderID)
+	respond(c, result, problem)
 }
 
 // resolveExchangeName resolves the exchange acronym for an exchange ID.

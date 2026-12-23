@@ -25,24 +25,34 @@ func (r *OrderBookRepository) GetByID(id uint64) (*model.OrderBookEntry, error) 
 	return &entry, err
 }
 
-// GetActiveBids returns resting limit bids sorted by price DESC (best first), then time ASC (oldest first)
-func (r *OrderBookRepository) GetActiveBids(listingID uint64, limit int) ([]model.OrderBookEntry, error) {
-	var entries []model.OrderBookEntry
-	err := r.db.Where("listing_id = ? AND direction = 'bid' AND status = 'active' AND order_type = 'limit'", listingID).
-		Order("price DESC, created_at ASC, id ASC").
-		Limit(limit).
-		Find(&entries).Error
-	return entries, err
+// PriceLevel is the quantity on offer at one price.
+type PriceLevel struct {
+	Price         decimal.Decimal
+	TotalQuantity int64
 }
 
-// GetActiveAsks returns resting limit asks sorted by price ASC (best first), then time ASC (oldest first)
-func (r *OrderBookRepository) GetActiveAsks(listingID uint64, limit int) ([]model.OrderBookEntry, error) {
-	var entries []model.OrderBookEntry
-	err := r.db.Where("listing_id = ? AND direction = 'ask' AND status = 'active' AND order_type = 'limit'", listingID).
-		Order("price ASC, created_at ASC, id ASC").
-		Limit(limit).
-		Find(&entries).Error
-	return entries, err
+// visible selects the entries that make up the public order book.
+const visible = "listing_id = ? AND direction = ? AND status = 'active' AND order_type = 'limit' AND price IS NOT NULL"
+
+// Levels returns one side ("bid" or "ask") of a listing's order book, best price
+// first.
+func (r *OrderBookRepository) Levels(listingID uint64, side string, limit int) ([]PriceLevel, error) {
+	order := "price ASC"
+	if side == "bid" {
+		order = "price DESC"
+	}
+	var levels []PriceLevel
+	err := r.db.Model(&model.OrderBookEntry{}).
+		Select("price, SUM(remaining_quantity) AS total_quantity").
+		Where(visible, listingID, side).Group("price").Order(order).Limit(limit).Find(&levels).Error
+	return levels, err
+}
+
+// QuantityAt returns the quantity on offer at one price.
+func (r *OrderBookRepository) QuantityAt(listingID uint64, side string, price decimal.Decimal) (total int64, err error) {
+	err = r.db.Model(&model.OrderBookEntry{}).Select("COALESCE(SUM(remaining_quantity), 0)").
+		Where(visible+" AND price = ?", listingID, side, price).Scan(&total).Error
+	return total, err
 }
 
 // GetStopOrders returns active stop/stop_limit orders for a listing

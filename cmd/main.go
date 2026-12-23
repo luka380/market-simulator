@@ -126,10 +126,12 @@ func main() {
 
 	// WebSocket manager
 	wsManager := protocol.NewWSManager()
-	engine.OnTrade(protocol.NewTradeFeed(db, wsManager).Publish)
+	callbackClient := protocol.NewHTTPClient(cfg.AllowPrivateCallbacks)
+	feed := protocol.NewFeed(db, wsManager, protocol.NewWebhooks(callbackClient, extExchRepo))
+	feed.Listen(engine)
+	marketSvc.OnReservationExpired(feed.ReservationExpired)
 
 	// Protocol components
-	callbackClient := protocol.NewHTTPClient(cfg.AllowPrivateCallbacks)
 	settlementExecutor := protocol.NewSettlementExecutor(marketSvc, settlementRepo, extExchRepo, wsManager, callbackClient,
 		time.Duration(cfg.SettlementTimeoutSeconds)*time.Second)
 	protocolProvider := protocol.NewProviderHandler(listingRepo, stockRepo, exchangeRepo, obRepo, historySvc, marketSvc, settlementExecutor)

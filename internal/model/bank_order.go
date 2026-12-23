@@ -20,6 +20,7 @@ type BankOrder struct {
 	LimitValue     *decimal.Decimal `gorm:"type:numeric(18,8)" json:"limit_value"`
 	StopValue      *decimal.Decimal `gorm:"type:numeric(18,8)" json:"stop_value"`
 	AllOrNone      bool             `gorm:"not null;default:false" json:"all_or_none"`
+	CallbackURL    string           `gorm:"not null;default:''" json:"-"` // called for every fill, if set
 	Status         string           `gorm:"type:varchar(10);not null;default:'active'" json:"status"`
 	Version        int64            `gorm:"not null;default:1" json:"version"`
 	CreatedAt      time.Time        `json:"created_at"`

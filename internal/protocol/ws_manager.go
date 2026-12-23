@@ -36,17 +36,19 @@ func NewWSConnection(conn *websocket.Conn, exchangeID uint64) *WSConnection {
 }
 
 // Send queues a message for sending to the client. Messages for a connection
-// that has been closed are dropped.
-func (c *WSConnection) Send(msg []byte) {
+// that has been closed are dropped. It reports whether the message was queued.
+func (c *WSConnection) Send(msg []byte) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
-		return
+		return false
 	}
 	select {
 	case c.sendCh <- msg:
+		return true
 	default:
 		log.Printf("WARN: ws send buffer full for bank %d, dropping message", c.bankID)
+		return false
 	}
 }
 
@@ -73,6 +75,12 @@ func (c *WSConnection) IsSubscribed(channel, ticker string) bool {
 		return false
 	}
 	return tickers["*"] || tickers[ticker]
+}
+
+func (c *WSConnection) subscribedTo(channel string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.subscriptions[channel]) > 0
 }
 
 // Subscribe adds subscriptions for the given channels and tickers.
@@ -206,20 +214,27 @@ func (m *WSManager) BroadcastToExchange(exchangeID uint64, event WSEvent, ticker
 }
 
 // SendToBank sends an event to all connections for a specific bank
-// (for order fills, settlement events — no subscription check needed).
-func (m *WSManager) SendToBank(bankID uint64, event WSEvent) {
+// (for order fills, settlement events — no subscription check needed). It
+// reports whether at least one connection took it.
+func (m *WSManager) SendToBank(bankID uint64, event WSEvent) (sent bool) {
 	m.mu.RLock()
 	conns := slices.Clone(m.byBankID[bankID])
 	m.mu.RUnlock()
 
+	if len(conns) == 0 {
+		return false
+	}
 	msg, err := json.Marshal(event)
 	if err != nil {
-		return
+		return false
 	}
 
 	for _, conn := range conns {
-		conn.Send(msg)
+		if conn.Send(msg) {
+			sent = true
+		}
 	}
+	return sent
 }
 
 // IsBankConnected checks if a bank has any active WebSocket connections.
@@ -227,6 +242,18 @@ func (m *WSManager) IsBankConnected(bankID uint64) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return len(m.byBankID[bankID]) > 0
+}
+
+// HasSubscribers reports whether any client subscribed to a channel.
+func (m *WSManager) HasSubscribers(channel string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for conn := range m.connections {
+		if conn.subscribedTo(channel) {
+			return true
+		}
+	}
+	return false
 }
 
 // HasConnections reports whether any client is connected.

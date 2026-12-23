@@ -22,7 +22,7 @@ func NewListingHandler(svc *service.ListingService) *ListingHandler {
 
 // List returns a paginated list of listings with optional security_type and exchange_id filters.
 func (h *ListingHandler) List(c *gin.Context) {
-	page, perPage := parsePage(c)
+	page, perPage := middleware.Page(c)
 
 	exchangeID := uint64(0)
 	if v := c.Query("exchange_id"); v != "" {

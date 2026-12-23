@@ -41,6 +41,7 @@ type exchange struct {
 	t           *testing.T
 	db          *gorm.DB
 	engine      *orderbook.Engine
+	market      *service.MarketService
 	manager     *protocol.WSManager
 	settlements *protocol.SettlementExecutor
 	url         string // base URL of the protocol API of the listing's exchange
@@ -79,7 +80,9 @@ func newExchangeWith(t *testing.T, s settings) *exchange {
 	historySvc := service.NewHistoryService(nil)
 	listingSvc := service.NewListingService(listingRepo, exchangeRepo)
 	manager := protocol.NewWSManager()
-	engine.OnTrade(protocol.NewTradeFeed(db, manager).Publish)
+	feed := protocol.NewFeed(db, manager, protocol.NewWebhooks(s.callbacks, extRepo))
+	feed.Listen(engine)
+	marketSvc.OnReservationExpired(feed.ReservationExpired)
 	settlements := protocol.NewSettlementExecutor(marketSvc, repository.NewProtocolSettlementRepository(db), extRepo, manager, s.callbacks, s.timeout)
 	provider := protocol.NewProviderHandler(listingRepo, stockRepo, exchangeRepo, ob, historySvc, marketSvc, settlements)
 
@@ -94,7 +97,7 @@ func newExchangeWith(t *testing.T, s settings) *exchange {
 	t.Cleanup(srv.Close)
 
 	listing := testutil.Listing(t, db, "TST", "100")
-	return &exchange{t: t, db: db, engine: engine, manager: manager, settlements: settlements, listing: listing, bank: testutil.Bank(t, db, "client"),
+	return &exchange{t: t, db: db, engine: engine, market: marketSvc, manager: manager, settlements: settlements, listing: listing, bank: testutil.Bank(t, db, "client"),
 		root: srv.URL, url: srv.URL + "/exchanges/1/protocol"}
 }
 

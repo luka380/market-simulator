@@ -20,24 +20,9 @@ func NewSecurityHandler(svc *service.SecurityService) *SecurityHandler {
 	return &SecurityHandler{service: svc}
 }
 
-// maxPerPage limits how many rows one request can ask for.
-const maxPerPage = 500
-
-func parsePage(c *gin.Context) (int, int) {
-	page, err := strconv.Atoi(c.DefaultQuery("page", "1"))
-	if err != nil || page < 1 {
-		page = 1
-	}
-	perPage, err := strconv.Atoi(c.DefaultQuery("per_page", "20"))
-	if err != nil || perPage < 1 {
-		perPage = 20
-	}
-	return page, min(perPage, maxPerPage)
-}
-
 // ListStocks returns a paginated list of stocks with optional sector/exchange filters.
 func (h *SecurityHandler) ListStocks(c *gin.Context) {
-	page, perPage := parsePage(c)
+	page, perPage := middleware.Page(c)
 
 	exchangeID := uint64(0)
 	if v := c.Query("exchange_id"); v != "" {
@@ -94,7 +79,7 @@ func (h *SecurityHandler) GetStockListings(c *gin.Context) {
 
 // ListFutures returns a paginated list of futures contracts.
 func (h *SecurityHandler) ListFutures(c *gin.Context) {
-	page, perPage := parsePage(c)
+	page, perPage := middleware.Page(c)
 	futures, total, err := h.service.ListFutures(page, perPage)
 	if err != nil {
 		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", "failed to fetch futures")
@@ -145,7 +130,7 @@ func (h *SecurityHandler) GetForex(c *gin.Context) {
 
 // ListOptions returns a paginated list of options with optional stock_id filter.
 func (h *SecurityHandler) ListOptions(c *gin.Context) {
-	page, perPage := parsePage(c)
+	page, perPage := middleware.Page(c)
 
 	stockID := uint64(0)
 	if v := c.Query("stock_id"); v != "" {

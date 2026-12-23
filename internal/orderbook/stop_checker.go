@@ -17,6 +17,11 @@ import (
 // - Buy stop-limit: triggers when marketPrice >= stopPrice → becomes limit order at Price
 // - Sell stop-limit: triggers when marketPrice <= stopPrice → becomes limit order at Price
 func (e *Engine) CheckAndTriggerStops(listingID uint64) ([]model.Trade, error) {
+	// A bank must not be able to cancel its order between the two steps below.
+	mu := e.getLock(listingID)
+	mu.Lock()
+	defer mu.Unlock()
+
 	marketPrice, err := e.MarketPrice(listingID)
 	if err != nil {
 		return nil, err
@@ -81,7 +86,7 @@ func (e *Engine) CheckAndTriggerStops(listingID uint64) ([]model.Trade, error) {
 			Status:            "active",
 		}
 
-		_, trades, err := e.SubmitOrder(newEntry)
+		_, trades, err := e.submitLocked(newEntry)
 		if err != nil {
 			log.Printf("WARN: triggered stop order %d rejected: %v", order.ID, err)
 			continue

@@ -9,6 +9,7 @@ import (
 type ProtocolStock struct {
 	Ticker string          `json:"ticker"`
 	Name   string          `json:"name"`
+	Sector string          `json:"sector"`
 	Price  decimal.Decimal `json:"price"`
 	High   decimal.Decimal `json:"high"`
 	Low    decimal.Decimal `json:"low"`
@@ -109,6 +110,12 @@ type OrderResponse struct {
 	StopValue         *decimal.Decimal `json:"stop_value,omitempty"`
 	Fills             []OrderFill      `json:"fills"`
 	TotalFilledCost   string           `json:"total_filled_cost"`
+}
+
+type CancelOrderResponse struct {
+	Status             string `json:"status"`
+	FilledQuantity     int64  `json:"filled_quantity"`
+	RemainingCancelled int64  `json:"remaining_cancelled"`
 }
 
 type ReceiveStockRequest struct {

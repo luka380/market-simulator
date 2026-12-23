@@ -14,10 +14,12 @@ func NewForexRepository(db *gorm.DB) *ForexRepository {
 	return &ForexRepository{db: db}
 }
 
+// Upsert stores a pair. One that exists keeps its exchange, where it is listed,
+// and the liquidity that the market gave it.
 func (r *ForexRepository) Upsert(pair *model.ForexPair) error {
 	return r.db.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "ticker"}},
-		DoUpdates: clause.AssignmentColumns([]string{"name", "base_currency", "quote_currency", "liquidity", "exchange_id"}),
+		DoUpdates: clause.AssignmentColumns([]string{"name", "base_currency", "quote_currency"}),
 	}).Create(pair).Error
 }
 

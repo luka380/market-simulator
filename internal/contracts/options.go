@@ -4,12 +4,12 @@ package contracts
 
 import (
 	"fmt"
-	"math"
 	"time"
 
 	"github.com/shopspring/decimal"
 
 	"github.com/market-simulator/internal/model"
+	"github.com/market-simulator/internal/pricing"
 )
 
 const day = 24 * time.Hour
@@ -34,33 +34,42 @@ func SettlementDates(today time.Time) []time.Time {
 // NewSeries returns the options on one stock that expire together: a call and a
 // put for each of 11 strike prices around the stock price, lowest first.
 func NewSeries(stock *model.Stock, stockPrice float64, settlement, today time.Time) []model.Option {
-	// Cheaper stocks move more, so their options have a higher volatility.
-	volatility := min(max(0.2+(1.0-stockPrice/500.0)*0.3, 0.15), 0.60)
-	timeValue := math.Ceil(settlement.Sub(today).Hours()/24) * 0.01 * stockPrice / 365.0
 	middle := max(int(stockPrice+0.5), strikesPerSide+1) // no strike below 1
 
 	var series []model.Option
 	for strike := middle - strikesPerSide; strike <= middle+strikesPerSide; strike++ {
-		for _, kind := range []string{"CALL", "PUT"} {
-			intrinsic := stockPrice - float64(strike)
-			if kind == "PUT" {
-				intrinsic = -intrinsic
-			}
-			premium := max(max(intrinsic, 0)+timeValue, 0.05)
-			series = append(series, model.Option{
-				// {stock}{YYMMDD}{C|P}{strike in cents, 8 digits}
-				Ticker:            fmt.Sprintf("%s%s%s%08d", stock.Ticker, settlement.Format("060102"), kind[:1], strike*100),
-				Name:              fmt.Sprintf("%s %s $%d %s", stock.Name, settlement.Format("Jan 2006"), strike, kind),
-				StockID:           stock.ID,
-				OptionType:        kind,
-				StrikePrice:       decimal.NewFromInt(int64(strike)),
-				ImpliedVolatility: decimal.NewFromFloat(volatility).Round(6),
-				Premium:           decimal.NewFromFloat(premium).Round(4),
-				SettlementDate:    settlement,
-			})
-		}
+		series = append(series, newOptions(stock, stockPrice, strike, settlement, today)...)
 	}
 	return series
+}
+
+// newOptions returns the call and the put with one strike price.
+func newOptions(stock *model.Stock, stockPrice float64, strike int, settlement, today time.Time) []model.Option {
+	var options []model.Option
+	for _, kind := range []string{"CALL", "PUT"} {
+		option := model.Option{
+			// {stock}{YYMMDD}{C|P}{strike in cents, 8 digits}
+			Ticker:         fmt.Sprintf("%s%s%s%08d", stock.Ticker, settlement.Format("060102"), kind[:1], strike*100),
+			Name:           fmt.Sprintf("%s %s $%d %s", stock.Name, settlement.Format("Jan 2006"), strike, kind),
+			StockID:        stock.ID,
+			OptionType:     kind,
+			StrikePrice:    decimal.NewFromInt(int64(strike)),
+			SettlementDate: settlement,
+		}
+		value(&option, stockPrice, pricing.Volatility(stockPrice), today)
+		options = append(options, option)
+	}
+	return options
+}
+
+// lowestPremium keeps an option that is almost certainly worthless tradable.
+const lowestPremium = 0.01
+
+// value sets the premium that follows from the stock price and the volatility.
+func value(o *model.Option, stockPrice, volatility float64, now time.Time) {
+	premium := pricing.OptionPremium(o.OptionType, stockPrice, o.StrikePrice.InexactFloat64(), volatility, pricing.Years(now, o.SettlementDate))
+	o.ImpliedVolatility = decimal.NewFromFloat(volatility).Round(6)
+	o.Premium = decimal.NewFromFloat(max(premium, lowestPremium)).Round(4)
 }
 
 // nextSettlement returns the first of the usual dates that no series in use

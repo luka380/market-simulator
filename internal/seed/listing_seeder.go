@@ -3,15 +3,15 @@ package seed
 import (
 	"fmt"
 	"math/rand"
+	"slices"
 	"sort"
 	"time"
-	"unicode"
 
 	"github.com/market-simulator/internal/model"
+	"github.com/market-simulator/internal/pricing"
 	"github.com/market-simulator/internal/repository"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // sectorMidPrices maps a stock sector to its representative midpoint price in USD.
@@ -26,7 +26,7 @@ var sectorMidPrices = map[string]float64{
 	"Utilities":  47.0,
 }
 
-// futuresPrefixPrices maps a futures commodity code prefix to its representative price in USD.
+// futuresPrefixPrices maps a commodity code to the price of the commodity in USD.
 var futuresPrefixPrices = map[string]float64{
 	"CL": 70.0,
 	"NG": 2.50,
@@ -71,27 +71,6 @@ var sectorHomeCountries = map[string][]string{
 	"Industrial": {"United States", "Germany", "Japan"},
 	"Materials":  {"United States", "Australia", "Canada"},
 	"Utilities":  {"United States"},
-}
-
-// extractFuturesPrefix returns the commodity code prefix from a futures ticker
-// by stripping the trailing month letter and 2-digit year (e.g. "CLN26" -> "CL").
-func extractFuturesPrefix(ticker string) string {
-	// Walk backwards: skip 2 digits (year), then one letter (month code).
-	// Everything before that is the prefix.
-	runes := []rune(ticker)
-	n := len(runes)
-	if n < 3 {
-		return ticker
-	}
-	// Last 2 chars must be digits (year).
-	if !unicode.IsDigit(runes[n-1]) || !unicode.IsDigit(runes[n-2]) {
-		return ticker
-	}
-	// Char before the 2 digits must be the month letter (uppercase).
-	if !unicode.IsUpper(runes[n-3]) {
-		return ticker
-	}
-	return string(runes[:n-3])
 }
 
 // assignExchangesForStock determines which exchanges a stock should be listed on,
@@ -180,9 +159,9 @@ func assignExchangesForStock(
 }
 
 // SeedListings creates Listing rows per security (stocks get multiple listings based on cap tier).
-// It loads all securities from the DB and upserts listings using batch insert.
-// Returns the total number of listings seeded and any error.
-func SeedListings(db *gorm.DB) (int, error) {
+// The market time decides how far contracts are from their settlement.
+// Returns the number of listings added and any error.
+func SeedListings(db *gorm.DB, marketTime time.Time) (int, error) {
 	stockRepo := repository.NewStockRepository(db)
 	futuresRepo := repository.NewFuturesRepository(db)
 	forexRepo := repository.NewForexRepository(db)
@@ -244,6 +223,22 @@ func SeedListings(db *gorm.DB) (int, error) {
 
 	now := time.Now().UTC()
 
+	// Securities that are listed already keep the listings they have.
+	var existing []model.Listing
+	if err := db.Order("id").Find(&existing).Error; err != nil {
+		return 0, fmt.Errorf("listing seeder: load listings: %w", err)
+	}
+	type security struct {
+		kind string
+		id   uint64
+	}
+	listedOn := make(map[security]uint64, len(existing)) // the first exchange
+	for _, l := range existing {
+		if key := (security{l.SecurityType, l.SecurityID}); listedOn[key] == 0 {
+			listedOn[key] = l.ExchangeID
+		}
+	}
+
 	// stockHomeExchange maps stockID -> first (home) exchangeID for option listings.
 	stockHomeExchange := make(map[uint64]uint64, len(stocks))
 
@@ -260,6 +255,10 @@ func SeedListings(db *gorm.DB) (int, error) {
 		low := decimal.NewFromFloat(midPrice * 0.98)
 
 		exchangeIDs := assignExchangesForStock(s, allShares, exchangesByAcronym, exchangesByCountry, rng)
+		if home := listedOn[security{"stock", s.ID}]; home != 0 {
+			stockHomeExchange[s.ID] = home
+			continue
+		}
 		for i, exchID := range exchangeIDs {
 			if exchID == 0 {
 				continue
@@ -283,12 +282,12 @@ func SeedListings(db *gorm.DB) (int, error) {
 
 	// --- Futures ---
 	for _, fc := range futures {
-		prefix := extractFuturesPrefix(fc.Ticker)
-		basePrice, ok := futuresPrefixPrices[prefix]
+		spot, ok := futuresPrefixPrices[pricing.CommodityCode(fc.Ticker)]
 		if !ok {
-			basePrice = 100.0
+			spot = 100.0
 		}
-		price := decimal.NewFromFloat(basePrice)
+		basePrice := pricing.FuturePrice(fc.Ticker, spot, pricing.Years(marketTime, fc.SettlementDate))
+		price := decimal.NewFromFloat(basePrice).Round(8)
 		high := decimal.NewFromFloat(basePrice * 1.01)
 		low := decimal.NewFromFloat(basePrice * 0.99)
 
@@ -315,7 +314,7 @@ func SeedListings(db *gorm.DB) (int, error) {
 		} else {
 			rate = 1.0
 		}
-		price := decimal.NewFromFloat(rate)
+		price := decimal.NewFromFloat(rate).Round(8)
 		high := decimal.NewFromFloat(rate * 1.001)
 		low := decimal.NewFromFloat(rate * 0.999)
 
@@ -360,20 +359,16 @@ func SeedListings(db *gorm.DB) (int, error) {
 		})
 	}
 
+	// This runs on every start, so most of them exist.
+	listings = slices.DeleteFunc(listings, func(l model.Listing) bool { return listedOn[security{l.SecurityType, l.SecurityID}] != 0 })
 	if len(listings) == 0 {
 		return 0, nil
 	}
 	for i := range listings {
 		listings[i].Open, listings[i].PreviousClose = listings[i].Price, listings[i].Price
 	}
-
-	// Listings that exist keep their price and volume: this runs on every start.
-	result := db.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "security_id"}, {Name: "security_type"}, {Name: "exchange_id"}},
-		DoNothing: true,
-	}).CreateInBatches(listings, 500)
-	if result.Error != nil {
-		return 0, fmt.Errorf("listing seeder: batch upsert: %w", result.Error)
+	if err := db.CreateInBatches(listings, 500).Error; err != nil {
+		return 0, fmt.Errorf("listing seeder: create listings: %w", err)
 	}
 
 	return len(listings), nil

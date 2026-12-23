@@ -125,7 +125,8 @@ func TestFutureIsReplacedByTheNextYearsContract(t *testing.T) {
 		t.Fatalf("live futures: %+v", live)
 	}
 	next := live[0]
-	testutil.WantDecimal(t, "price of the new contract", next.Price, "70")
+	// Oil for delivery in a year is cheaper than oil today, by 6 %.
+	testutil.WantDecimal(t, "price of the new contract", next.Price, "65.8")
 	var contract model.FuturesContract
 	m.db.First(&contract, next.SecurityID)
 	if contract.Ticker != "CLJ27" || contract.Name != "Crude Oil Futures (Apr 2027)" || contract.ContractSize != 1000 ||
@@ -267,5 +268,104 @@ func TestBankOrdersEndWithTheContract(t *testing.T) {
 	}
 	if len(events) != 1 || events[0] != order.OrderID {
 		t.Errorf("cancelled orders reported: %v", events)
+	}
+}
+
+func (m *market) options(t *testing.T, where string, args ...any) (options []model.Option) {
+	t.Helper()
+	if err := m.db.Where(where, args...).Order("settlement_date, strike_price, option_type").Find(&options).Error; err != nil {
+		t.Fatal(err)
+	}
+	return options
+}
+
+func TestOptionsAreValuedAgainWhenTheStockMoves(t *testing.T) {
+	m := newMarket(t)
+	r := NewRepricer(m.db)
+	step := func(now time.Time, price float64, want bool) {
+		t.Helper()
+		changed, err := r.Reprice(now, map[uint64]float64{m.stock.ID: price})
+		if err != nil || changed != want {
+			t.Fatalf("at %v: changed %v, error %v", price, changed, err)
+		}
+	}
+	at := func(kind string) model.Option {
+		return m.options(t, "option_type = ? AND strike_price = 100", kind)[5]
+	}
+	step(today, 100, true)
+	call, put := at("CALL"), at("PUT")
+	step(today, 101, false) // too little to matter
+	step(today, 104, true)
+	if now := at("CALL"); !now.Premium.GreaterThan(call.Premium) {
+		t.Errorf("the stock rose, but a call went from %s to %s", call.Premium, now.Premium)
+	}
+	if now := at("PUT"); !now.Premium.LessThan(put.Premium) {
+		t.Errorf("the stock rose, but a put went from %s to %s", put.Premium, now.Premium)
+	}
+	calm := at("CALL").ImpliedVolatility
+	step(today, 100, true)
+	if now := at("CALL"); !now.ImpliedVolatility.GreaterThan(calm) {
+		t.Errorf("the stock fell, but volatility went from %s to %s", calm, now.ImpliedVolatility)
+	}
+	fresh := at("CALL").Premium
+	step(today.Add(25*time.Hour), 100, true) // a day passes without a move
+	if now := at("CALL"); !now.Premium.LessThan(fresh) {
+		t.Errorf("a day later the premium is still %s, was %s", now.Premium, fresh)
+	}
+	step(today.AddDate(2, 0, 0), 100, false) // nothing is left to value
+}
+
+func TestStockThatLeavesItsStrikePricesGetsNewOnes(t *testing.T) {
+	m := newMarket(t)
+	if err := m.db.Create(&model.SimAgent{Name: "maker", Archetype: "market_maker", CashBalance: testutil.Dec("1000"), RiskTolerance: testutil.Dec("0.5")}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.NewMarketTotalRepository(m.db).Start(); err != nil {
+		t.Fatal(err)
+	}
+	r, before := NewRepricer(m.db), len(m.live("option"))
+	for _, price := range []float64{100, 103, 106, 106} { // the highest strike is 105
+		if _, err := r.Reprice(today, map[uint64]float64{m.stock.ID: price}); err != nil {
+			t.Fatal(err)
+		}
+		if price == 103 && len(m.live("option")) != before {
+			t.Error("new strike prices although two are above the stock price")
+		}
+	}
+	first := today.AddDate(0, 0, 6)
+	above := m.options(t, "settlement_date = ? AND strike_price > 106", first)
+	if len(above) != 10 {
+		t.Fatalf("%d options above the stock price, want a call and a put for each of 5 strikes", len(above))
+	}
+	added := m.live("option")[before:]
+	if len(added) != 11*10 {
+		t.Errorf("%d options added, want 10 for each of 11 dates", len(added))
+	}
+	var units int64
+	m.db.Model(&model.SimAgentHolding{}).Where("listing_id = ?", added[0].ID).Select("COALESCE(SUM(quantity), 0)").Scan(&units)
+	if units != unitsPerNewOption {
+		t.Errorf("%d units of a new option can be sold", units)
+	}
+
+	// The longer series is replaced by one of the usual size, without losing units.
+	last := added[9]
+	holder := m.agent(t, "0", last.ID, 7)
+	if err := m.db.Exec("UPDATE market_totals SET units = units + 7 WHERE listing_id = ?", last.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	m.expire(t, first)
+	created := m.live("option")
+	if n := len(created) - before - 11*10; n != 22-32 {
+		t.Errorf("%d options more than before the expiry, want 10 fewer", n)
+	}
+	if h := testutil.LoadHolding(t, m.db, holder.ID, created[len(created)-1].ID); h.Quantity != 7 {
+		t.Errorf("the holder of the highest put has %d units of the new highest put, want 7", h.Quantity)
+	}
+	report, err := service.NewAdminService(m.db, nil, nil).CheckConservation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.ConservationOK {
+		t.Error(report.Problems)
 	}
 }

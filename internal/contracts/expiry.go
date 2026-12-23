@@ -12,6 +12,7 @@ import (
 
 	"github.com/market-simulator/internal/model"
 	"github.com/market-simulator/internal/orderbook"
+	"github.com/market-simulator/internal/pricing"
 	"github.com/market-simulator/internal/repository"
 )
 
@@ -82,9 +83,10 @@ func (e *Expirer) listed(securityType string) *gorm.DB {
 func (e *Expirer) replaceFuture(old *model.FuturesContract, now time.Time) ([]uint64, error) {
 	next := nextFuture(old, now)
 	return e.replace("futures", []uint64{old.ID}, now, func(tx *gorm.DB, old model.Listing) (map[uint64]successor, error) {
+		// On its last day the old contract cost as much as the commodity.
+		price := pricing.FuturePrice(next.Ticker, old.Price.InexactFloat64(), pricing.Years(now, next.SettlementDate))
 		err := tx.Create(&next).Error
-		// The new contract starts at the last price of the old one.
-		return map[uint64]successor{old.SecurityID: {next.ID, old.Price}}, err
+		return map[uint64]successor{old.SecurityID: {next.ID, decimal.NewFromFloat(price).Round(8)}}, err
 	})
 }
 
@@ -117,23 +119,33 @@ func (e *Expirer) replaceSeries(stockID uint64, settlement, now time.Time) ([]ui
 			return nil, fmt.Errorf("stock listing: %w", err)
 		}
 		series := NewSeries(&stock, stockListing.Price.InexactFloat64(), nextSettlement(now, inUse), now)
-		if len(series) != len(old) {
-			return nil, fmt.Errorf("%d options to replace, but %d in a series", len(old), len(series))
-		}
 		// Both are sorted by strike and kind, so a holder of the third lowest call
-		// gets the third lowest call again.
-		for i := range series {
-			series[i].OpenInterest = old[i].OpenInterest
+		// gets the third lowest call again. A series that has got more strikes over
+		// time shares the new ones out evenly.
+		next := make([]int, len(old))
+		for i := range old {
+			next[i] = i%2 + 2*spread(i/2, len(old)/2, len(series)/2)
+			series[next[i]].OpenInterest += old[i].OpenInterest
 		}
 		if err := tx.Create(&series).Error; err != nil {
 			return nil, err
 		}
-		successors := make(map[uint64]successor, len(series))
-		for i := range series {
-			successors[ids[i]] = successor{series[i].ID, series[i].Premium}
+		successors := make(map[uint64]successor, len(old))
+		for i := range old {
+			option := series[next[i]]
+			successors[ids[i]] = successor{option.ID, option.Premium}
 		}
 		return successors, tx.Model(&model.Option{}).Where("id IN ?", ids).UpdateColumn("open_interest", 0).Error
 	})
+}
+
+// spread maps position i of a list with from entries to one with to entries, so
+// that the first and the last positions correspond.
+func spread(i, from, to int) int {
+	if from <= 1 {
+		return 0
+	}
+	return (2*i*(to-1) + from - 1) / (2 * (from - 1))
 }
 
 // successor is the contract that takes the place of another one.
@@ -177,20 +189,19 @@ func (e *Expirer) replace(securityType string, securityIDs []uint64, now time.Ti
 		if err != nil {
 			return err
 		}
+		type place struct{ security, exchange uint64 }
+		created := make(map[place]uint64) // new listings; several old ones can lead to one
 		for _, l := range old {
 			next := successors[l.SecurityID]
-			listing := model.Listing{
-				SecurityType: securityType, SecurityID: next.id, ExchangeID: l.ExchangeID, LastRefresh: time.Now(),
-				Price: next.price, Open: next.price, High: next.price, Low: next.price, PreviousClose: next.price,
+			at := place{next.id, l.ExchangeID}
+			if created[at] == 0 {
+				listing := newListing(securityType, next, l.ExchangeID)
+				if err := tx.Create(&listing).Error; err != nil {
+					return err
+				}
+				created[at] = listing.ID
 			}
-			if err := tx.Create(&listing).Error; err != nil {
-				return err
-			}
-			if err := tx.Model(&model.MarketTotal{}).Where("listing_id = ?", l.ID).UpdateColumn("listing_id", listing.ID).Error; err != nil {
-				return err
-			}
-			if err := tx.Model(&model.SimAgentHolding{}).Where("listing_id = ?", l.ID).
-				UpdateColumns(map[string]any{"listing_id": listing.ID, "avg_buy_price": next.price}).Error; err != nil {
+			if err := moveHoldings(tx, l.ID, created[at], next.price); err != nil {
 				return err
 			}
 		}
@@ -207,6 +218,47 @@ func (e *Expirer) replace(securityType string, securityIDs []uint64, now time.Ti
 		e.engine.PublishOrderCancelled(order)
 	}
 	return ids, nil
+}
+
+func newListing(securityType string, security successor, exchangeID uint64) model.Listing {
+	return model.Listing{
+		SecurityType: securityType, SecurityID: security.id, ExchangeID: exchangeID, LastRefresh: time.Now(),
+		Price: security.price, Open: security.price, High: security.price, Low: security.price, PreviousClose: security.price,
+	}
+}
+
+// moveHoldings turns all units of one listing into units of another.
+func moveHoldings(tx *gorm.DB, from, to uint64, price decimal.Decimal) error {
+	var holdings []model.SimAgentHolding
+	if err := tx.Where("listing_id = ?", from).Order("id").Find(&holdings).Error; err != nil {
+		return err
+	}
+	for _, h := range holdings {
+		// An agent can hold units of the new listing already, if several old
+		// contracts were replaced by it.
+		merged := tx.Model(&model.SimAgentHolding{}).Where("agent_id = ? AND listing_id = ?", h.AgentID, to).
+			UpdateColumn("quantity", gorm.Expr("quantity + ?", h.Quantity))
+		if merged.Error != nil {
+			return merged.Error
+		}
+		var err error
+		if merged.RowsAffected > 0 {
+			err = tx.Delete(&h).Error
+		} else {
+			err = tx.Model(&h).UpdateColumns(map[string]any{"listing_id": to, "avg_buy_price": price}).Error
+		}
+		if err != nil {
+			return err
+		}
+	}
+	var total model.MarketTotal
+	if err := tx.Where("listing_id = ?", from).Limit(1).Find(&total).Error; err != nil || total.ListingID == 0 {
+		return err
+	}
+	if err := tx.Delete(&total).Error; err != nil {
+		return err
+	}
+	return repository.NewMarketTotalRepository(tx).AddUnits(to, total.Units)
 }
 
 // cancelOrders takes every order out of the books of the listings and releases

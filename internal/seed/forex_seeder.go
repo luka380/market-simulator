@@ -2,7 +2,6 @@ package seed
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/market-simulator/internal/model"
 	"github.com/market-simulator/internal/repository"
@@ -32,7 +31,7 @@ var currencyNames = map[string]string{
 	"RSD": "Serbian Dinar",
 }
 
-// majorCurrencies are the five currencies that form high-liquidity pairs with each other.
+// majorCurrencies are the dollar and the currencies that are traded most against it.
 var majorCurrencies = map[string]bool{
 	"USD": true,
 	"EUR": true,
@@ -43,38 +42,21 @@ var majorCurrencies = map[string]bool{
 
 var allCurrencies = []string{"USD", "EUR", "GBP", "CHF", "JPY", "CAD", "AUD", "RSD"}
 
+// classifyLiquidity estimates how much a pair is traded, until the volumes of
+// the first day show it.
 func classifyLiquidity(base, quote string) string {
-	if base == "RSD" || quote == "RSD" {
+	switch {
+	case base == "RSD" || quote == "RSD":
 		return "low"
-	}
-	if majorCurrencies[base] && majorCurrencies[quote] {
+	case (base == "USD" || quote == "USD") && majorCurrencies[base] && majorCurrencies[quote]:
 		return "high"
+	default:
+		return "medium"
 	}
-	return "medium"
 }
 
-// findForexExchange looks for a suitable forex exchange from the DB.
-// It prefers exchanges with "FX" or "FOREX" in their acronym or name,
-// falling back to the first available exchange.
-func findForexExchange(repo *repository.ExchangeRepository) (uint64, error) {
-	exchanges, err := repo.ListAll()
-	if err != nil {
-		return 0, fmt.Errorf("list exchanges: %w", err)
-	}
-	if len(exchanges) == 0 {
-		return 0, fmt.Errorf("no exchanges found in database; run exchange seeder first")
-	}
-
-	for _, ex := range exchanges {
-		upper := strings.ToUpper(ex.Acronym + " " + ex.Name)
-		if strings.Contains(upper, "FX") || strings.Contains(upper, "FOREX") {
-			return ex.ID, nil
-		}
-	}
-
-	// Fall back to the first exchange if no forex-specific exchange exists.
-	return exchanges[0].ID, nil
-}
+// forexMIC is the Tokyo Financial Exchange, which trades currency pairs.
+const forexMIC = "XTFF"
 
 // SeedForexPairs generates all 56 permutations of the 8 supported currencies
 // and upserts them into the database. Returns the number of pairs seeded.
@@ -82,9 +64,9 @@ func SeedForexPairs(db *gorm.DB) (int, error) {
 	exchangeRepo := repository.NewExchangeRepository(db)
 	forexRepo := repository.NewForexRepository(db)
 
-	exchangeID, err := findForexExchange(exchangeRepo)
+	exchange, err := exchangeRepo.FindByMIC(forexMIC)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("find the exchange for currency pairs: %w", err)
 	}
 
 	count := 0
@@ -104,7 +86,7 @@ func SeedForexPairs(db *gorm.DB) (int, error) {
 				BaseCurrency:  base,
 				QuoteCurrency: quote,
 				Liquidity:     liquidity,
-				ExchangeID:    exchangeID,
+				ExchangeID:    exchange.ID,
 			}
 
 			if err := forexRepo.Upsert(pair); err != nil {

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/market-simulator/internal/model"
+	"github.com/market-simulator/internal/repository"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
@@ -25,20 +26,14 @@ type holdingLockEntry struct {
 // limit orders directly into the DB. It must be called AFTER agents and listings
 // are seeded.
 //
+// Prices are rounded to what the database stores, or releasing the cash locked
+// behind an order would leave a tiny rest.
+//
 // Entries are inserted directly, not through the engine, so that they rest on the
 // book rather than immediately matching.
 //
 // Uses a deterministic RNG (seed 99) for reproducible results.
 func SeedOrderBooks(db *gorm.DB) error {
-	// Skip if order book entries already exist.
-	var count int64
-	if err := db.Model(&model.OrderBookEntry{}).Count(&count).Error; err != nil {
-		return fmt.Errorf("orderbook seeder: count entries: %w", err)
-	}
-	if count > 0 {
-		return nil
-	}
-
 	// Load all agents and listings.
 	var agents []model.SimAgent
 	if err := db.Order("id").Find(&agents).Error; err != nil {
@@ -48,17 +43,21 @@ func SeedOrderBooks(db *gorm.DB) error {
 		return fmt.Errorf("orderbook seeder: no agents found; seed agents first")
 	}
 
+	// Listings that ever had an order are left to the agents.
 	var listings []model.Listing
-	if err := db.Where("expired_at IS NULL").Order("id").Find(&listings).Error; err != nil {
+	if err := db.Where("expired_at IS NULL AND id NOT IN (?)", db.Model(&model.OrderBookEntry{}).Select("listing_id")).
+		Order("id").Find(&listings).Error; err != nil {
 		return fmt.Errorf("orderbook seeder: load listings: %w", err)
 	}
 	if len(listings) == 0 {
-		return fmt.Errorf("orderbook seeder: no listings found; seed listings first")
+		return nil
 	}
 
 	// Load all holdings into a map for tracking available quantities.
 	var allHoldings []model.SimAgentHolding
-	db.Order("id").Find(&allHoldings)
+	if err := db.Order("id").Find(&allHoldings).Error; err != nil {
+		return fmt.Errorf("orderbook seeder: load holdings: %w", err)
+	}
 	// holdingAvail tracks remaining available quantity per agent+listing
 	holdingAvail := make(map[holdingKey]int64)
 	held := make(map[uint64][]model.Listing) // by agent
@@ -73,10 +72,10 @@ func SeedOrderBooks(db *gorm.DB) error {
 		holdingAvail[holdingKey{h.AgentID, h.ListingID}] = h.AvailableQuantity()
 	}
 
-	// Track available cash per agent (start from CashBalance).
+	// Track available cash per agent.
 	availCash := make(map[uint64]decimal.Decimal)
 	for _, a := range agents {
-		availCash[a.ID] = a.CashBalance
+		availCash[a.ID] = a.AvailableCash()
 	}
 
 	// Group agents by archetype.
@@ -108,8 +107,8 @@ func SeedOrderBooks(db *gorm.DB) error {
 			spread := 0.001 + rng.Float64()*0.004
 			spreadDec := decimal.NewFromFloat(spread)
 
-			askPrice := listing.Price.Mul(decimal.NewFromFloat(1).Add(spreadDec))
-			bidPrice := listing.Price.Mul(decimal.NewFromFloat(1).Sub(spreadDec))
+			askPrice := listing.Price.Mul(decimal.NewFromFloat(1).Add(spreadDec)).Round(8)
+			bidPrice := listing.Price.Mul(decimal.NewFromFloat(1).Sub(spreadDec)).Round(8)
 
 			// Quantity: 10-50 units.
 			qty := int64(10 + rng.Intn(41))
@@ -184,27 +183,28 @@ func SeedOrderBooks(db *gorm.DB) error {
 		return nil
 	}
 
-	// Batch insert directly — no matching, orders simply rest on the book.
-	if err := db.CreateInBatches(entries, 500).Error; err != nil {
-		return fmt.Errorf("orderbook seeder: batch insert: %w", err)
-	}
-
-	// Apply cash locks
-	cashByAgent := make(map[uint64]decimal.Decimal)
-	for _, cl := range cashLocks {
-		cashByAgent[cl.agentID] = cashByAgent[cl.agentID].Add(cl.amount)
-	}
-	for agentID, totalLock := range cashByAgent {
-		db.Model(&model.SimAgent{}).Where("id = ?", agentID).Update("locked_cash", totalLock)
-	}
-
-	// Apply holding locks
-	for _, hl := range holdingLocks {
-		db.Model(&model.SimAgentHolding{}).Where("agent_id = ? AND listing_id = ?", hl.agentID, hl.listingID).
-			Update("locked_quantity", gorm.Expr("locked_quantity + ?", hl.qty))
-	}
-
-	return nil
+	return db.Transaction(func(tx *gorm.DB) error {
+		// Inserted directly, without matching: the orders simply rest on the book.
+		if err := tx.CreateInBatches(entries, 500).Error; err != nil {
+			return fmt.Errorf("orderbook seeder: batch insert: %w", err)
+		}
+		agentRepo := repository.NewAgentRepository(tx)
+		cashByAgent := make(map[uint64]decimal.Decimal)
+		for _, cl := range cashLocks {
+			cashByAgent[cl.agentID] = cashByAgent[cl.agentID].Add(cl.amount)
+		}
+		for agentID, amount := range cashByAgent {
+			if err := agentRepo.LockCash(tx, agentID, amount); err != nil {
+				return fmt.Errorf("orderbook seeder: lock cash: %w", err)
+			}
+		}
+		for _, hl := range holdingLocks {
+			if err := agentRepo.LockHolding(tx, hl.agentID, hl.listingID, hl.qty); err != nil {
+				return fmt.Errorf("orderbook seeder: lock holdings: %w", err)
+			}
+		}
+		return nil
+	})
 }
 
 type holdingKey struct {
@@ -258,7 +258,7 @@ func seedNonMakerAgentsWithLocks(
 			// 30% chance of bid at 0.5-2% below market.
 			if rng.Float64() < 0.30 {
 				offset := 0.005 + rng.Float64()*0.015
-				bidPrice := listing.Price.Mul(decimal.NewFromFloat(1 - offset))
+				bidPrice := listing.Price.Mul(decimal.NewFromFloat(1 - offset)).Round(8)
 				bidCost := bidPrice.Mul(decimal.NewFromInt(qty))
 				if availCash[agentID].GreaterThanOrEqual(bidCost) {
 					availCash[agentID] = availCash[agentID].Sub(bidCost)
@@ -282,7 +282,7 @@ func seedNonMakerAgentsWithLocks(
 			// 20% chance of ask at 0.5-2% above market.
 			if rng.Float64() < 0.20 {
 				offset := 0.005 + rng.Float64()*0.015
-				askPrice := listing.Price.Mul(decimal.NewFromFloat(1 + offset))
+				askPrice := listing.Price.Mul(decimal.NewFromFloat(1 + offset)).Round(8)
 				hk := holdingKey{agentID, listing.ID}
 				if holdingAvail[hk] >= qty {
 					holdingAvail[hk] -= qty

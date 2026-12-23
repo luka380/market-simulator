@@ -207,7 +207,7 @@ func main() {
 			log.Printf("seeded %d options", optionCount)
 		}
 
-		listingCount, err := seed.SeedListings(db)
+		listingCount, err := seed.SeedListings(db, marketClock.Now())
 		if err != nil {
 			log.Printf("WARNING: listing seeding: %v", err)
 		} else {

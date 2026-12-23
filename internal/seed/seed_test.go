@@ -13,6 +13,8 @@ import (
 	"github.com/market-simulator/internal/testutil"
 )
 
+var seedDay = time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC)
+
 // Seeding runs on every start and must not undo what the market has done.
 func TestSeedingAgainKeepsMarketPrices(t *testing.T) {
 	db := testutil.NewDB(t)
@@ -24,7 +26,7 @@ func TestSeedingAgainKeepsMarketPrices(t *testing.T) {
 		if _, err := SeedStocks(db, 40); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := SeedListings(db); err != nil {
+		if _, err := SeedListings(db, seedDay); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -130,7 +132,7 @@ func TestEveryListingCanBeTraded(t *testing.T) {
 		func() (int, error) { return SeedFutures(db, 34, day) },
 		func() (int, error) { return SeedForexPairs(db) },
 		func() (int, error) { return SeedOptions(db, 2, day) },
-		func() (int, error) { return SeedListings(db) },
+		func() (int, error) { return SeedListings(db, seedDay) },
 		func() (int, error) { return SeedAgents(db, 40) },
 		func() (int, error) { return 0, SeedOrderBooks(db) },
 	}
@@ -186,7 +188,7 @@ func TestEveryListingCanBeTraded(t *testing.T) {
 	// Raising the counts later adds only what is missing.
 	for _, step := range []func() (int, error){
 		func() (int, error) { return SeedStocks(db, 25) },
-		func() (int, error) { return SeedListings(db) },
+		func() (int, error) { return SeedListings(db, seedDay) },
 	} {
 		if _, err := step(); err != nil {
 			t.Fatal(err)
@@ -234,7 +236,7 @@ func TestExchangesOfTheWholeWorldAreSeeded(t *testing.T) {
 	if _, err := SeedStocks(db, 60); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SeedListings(db); err != nil {
+	if _, err := SeedListings(db, seedDay); err != nil {
 		t.Fatal(err)
 	}
 	var misplaced int64

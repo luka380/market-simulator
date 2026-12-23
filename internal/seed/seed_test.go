@@ -123,6 +123,55 @@ func TestHistoryEndsAtTheLivePrice(t *testing.T) {
 
 // Nobody can sell units that nobody holds, so every stock, future and currency
 // pair needs holders, and its book offers on both sides.
+func TestStocksStartAtTheirOwnPrices(t *testing.T) {
+	db := testutil.NewDB(t)
+	now := time.Now().UTC()
+	if _, err := SeedExchanges(db); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SeedStocks(db, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SeedOptions(db, 5, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SeedListings(db, now); err != nil {
+		t.Fatal(err)
+	}
+	var stocks []struct {
+		ID              uint64
+		Sector          string
+		Lowest, Highest float64
+	}
+	if err := db.Raw("SELECT stocks.id, sector, MIN(price) AS lowest, MAX(price) AS highest FROM stocks JOIN listings ON security_type = 'stock' AND security_id = stocks.id GROUP BY stocks.id, sector ORDER BY stocks.id").
+		Scan(&stocks).Error; err != nil {
+		t.Fatal(err)
+	}
+	prices, sectors := make(map[string]map[float64]bool), make(map[string]int)
+	for i, s := range stocks {
+		if s.Lowest != s.Highest || s.Lowest <= 0 {
+			t.Errorf("stock %d costs from %g to %g", s.ID, s.Lowest, s.Highest)
+		}
+		if prices[s.Sector] == nil {
+			prices[s.Sector] = make(map[float64]bool)
+		}
+		prices[s.Sector][s.Lowest] = true
+		sectors[s.Sector]++
+		if i < 5 { // its options are written around the same price
+			var strikes struct{ Low, High float64 }
+			db.Raw("SELECT MIN(strike_price) AS low, MAX(strike_price) AS high FROM options WHERE stock_id = ?", s.ID).Scan(&strikes)
+			if strikes.Low >= s.Lowest || strikes.High <= s.Lowest {
+				t.Errorf("stock %d costs %g, its options are for %g to %g", s.ID, s.Lowest, strikes.Low, strikes.High)
+			}
+		}
+	}
+	for sector, n := range sectors {
+		if len(prices[sector]) < n*9/10 {
+			t.Errorf("%s: %d stocks have %d different prices", sector, n, len(prices[sector]))
+		}
+	}
+}
+
 func TestEveryListingCanBeTraded(t *testing.T) {
 	db := testutil.NewDB(t)
 	day := time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC)

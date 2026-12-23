@@ -251,8 +251,6 @@ func SeedStocks(db *gorm.DB, count int) (int, error) {
 
 	seeded := 0
 	for _, def := range defs {
-		rng.Float64() // unused draw; keeps the seeded values the same as before
-
 		outstandingShares := int64(1_000_000) + rng.Int63n(9_999_000_000)
 		dividendYield := decimal.NewFromFloat(rng.Float64() * 0.08).Round(6)
 

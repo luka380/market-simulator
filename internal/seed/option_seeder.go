@@ -64,10 +64,7 @@ func SeedOptions(db *gorm.DB, maxStocks int, today time.Time) (int, error) {
 	}
 
 	for _, stock := range stocks {
-		stockPrice := sectorMidPrices[stock.Sector]
-		if stockPrice == 0 {
-			stockPrice = 100.0 // fallback for unknown sectors
-		}
+		stockPrice := startPrice(&stock)
 		for _, settlement := range contracts.SettlementDates(today) {
 			for _, option := range contracts.NewSeries(&stock, stockPrice, settlement, today) {
 				option.OpenInterest = int64(100 + rng.Intn(9901)) // 100 to 10000

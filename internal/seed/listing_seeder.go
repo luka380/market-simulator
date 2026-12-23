@@ -2,6 +2,8 @@ package seed
 
 import (
 	"fmt"
+	"hash/fnv"
+	"math"
 	"math/rand"
 	"slices"
 	"sort"
@@ -24,6 +26,20 @@ var sectorMidPrices = map[string]float64{
 	"Industrial": 135.0,
 	"Materials":  55.0,
 	"Utilities":  47.0,
+}
+
+// startPrice returns the first price of a stock. It is from 45 % to 220 % of the
+// midpoint of its sector and depends only on the ticker, so that all listings and
+// the options of a stock agree on it.
+func startPrice(stock *model.Stock) float64 {
+	middle, ok := sectorMidPrices[stock.Sector]
+	if !ok {
+		middle = 100
+	}
+	hash := fnv.New64a()
+	hash.Write([]byte(stock.Ticker))
+	position := rand.New(rand.NewSource(int64(hash.Sum64()))).Float64() // 0 to 1
+	return math.Round(middle*math.Exp((position-0.5)*1.6)*100) / 100
 }
 
 // futuresPrefixPrices maps a commodity code to the price of the commodity in USD.
@@ -246,10 +262,7 @@ func SeedListings(db *gorm.DB, marketTime time.Time) (int, error) {
 
 	// --- Stocks (multiple listings per stock based on cap tier) ---
 	for _, s := range stocks {
-		midPrice, ok := sectorMidPrices[s.Sector]
-		if !ok {
-			midPrice = 100.0
-		}
+		midPrice := startPrice(&s)
 		price := decimal.NewFromFloat(midPrice)
 		high := decimal.NewFromFloat(midPrice * 1.02)
 		low := decimal.NewFromFloat(midPrice * 0.98)

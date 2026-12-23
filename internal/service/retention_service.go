@@ -90,6 +90,16 @@ func (s *RetentionService) DeleteBefore(ctx context.Context, cutoff time.Time) (
 				Where("NOT EXISTS (?)", unused(&model.BankOrder{}, "id", "order_book_entries.bank_order_id")),
 			table: &model.OrderBookEntry{},
 		},
+		{
+			old: db.Model(&model.ExternalOrder{}).Where("status = ? AND updated_at < ?", model.ExternalOrderClosed, cutoff).
+				Where("NOT EXISTS (?)", unused(&model.ExternalTrade{}, "order_id", "external_orders.id").Where("updated_at >= ?", cutoff)),
+			table: &model.ExternalOrder{}, children: []child{{&model.ExternalTrade{}, "order_id"}},
+		},
+		{
+			old: db.Model(&model.ExternalTrade{}).Where("reservation_id IS NOT NULL AND status IN ? AND updated_at < ?",
+				[]string{model.ExternalTradeSettled, model.ExternalTradeFailed}, cutoff),
+			table: &model.ExternalTrade{},
+		},
 	}
 
 	var total int64

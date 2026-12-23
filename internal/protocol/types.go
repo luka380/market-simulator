@@ -4,6 +4,8 @@ import (
 	"time"
 
 	"github.com/shopspring/decimal"
+
+	"github.com/market-simulator/internal/model"
 )
 
 type ProtocolStock struct {
@@ -109,7 +111,36 @@ type OrderResponse struct {
 	LimitValue        *decimal.Decimal `json:"limit_value,omitempty"`
 	StopValue         *decimal.Decimal `json:"stop_value,omitempty"`
 	Fills             []OrderFill      `json:"fills"`
-	TotalFilledCost   string           `json:"total_filled_cost"`
+	// Settlements belong to the fills. There are none without a callback_url.
+	Settlements     []SettlementState `json:"settlements,omitempty"`
+	TotalFilledCost string            `json:"total_filled_cost"`
+}
+
+// SettlementState says how far a settlement is. The status is one of the
+// model.Settlement constants.
+type SettlementState struct {
+	SettlementID uint64          `json:"settlement_id"`
+	Status       string          `json:"status"`
+	Quantity     int64           `json:"quantity"`
+	Price        decimal.Decimal `json:"price"`
+	TotalCost    decimal.Decimal `json:"total_cost"`
+}
+
+// ReservationMatchResponse is one reserved order.
+type ReservationMatchResponse struct {
+	EntryID  uint64          `json:"entry_id"`
+	Price    decimal.Decimal `json:"price"`
+	Quantity int64           `json:"quantity"`
+}
+
+// ReservationResponse describes a reservation. Settlement is missing until the
+// client has confirmed.
+type ReservationResponse struct {
+	Reservation  model.Reservation          `json:"reservation"`
+	Matches      []ReservationMatchResponse `json:"matches"`
+	Ticker       string                     `json:"ticker"`
+	ExchangeName string                     `json:"exchange_name"`
+	Settlement   *SettlementState           `json:"settlement,omitempty"`
 }
 
 type CancelOrderResponse struct {

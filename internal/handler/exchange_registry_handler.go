@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -44,21 +45,38 @@ func generateProtocolKey() (string, error) {
 	return "dep_" + hex.EncodeToString(b), nil
 }
 
+// externalAddress is where an external exchange can be reached. If it has a
+// WebSocket address, that is preferred.
+type externalAddress struct {
+	Name         string  `json:"name" binding:"required"`
+	BaseURL      string  `json:"base_url" binding:"required"`
+	WebSocketURL *string `json:"websocket_url"`
+}
+
+// read decodes the body into request, which contains a. It answers with an error
+// and returns false if the request is not valid.
+func (a *externalAddress) read(c *gin.Context, request any) bool {
+	problem := ""
+	if err := c.ShouldBindJSON(request); err != nil {
+		problem = err.Error()
+	} else if a.BaseURL = strings.TrimRight(a.BaseURL, "/"); !protocol.IsHTTPURL(a.BaseURL) {
+		problem = "base_url must be an http or https address"
+	} else if a.WebSocketURL != nil && !protocol.IsWebSocketURL(*a.WebSocketURL) {
+		problem = "websocket_url must be a ws or wss address"
+	}
+	if problem != "" {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", problem)
+	}
+	return problem == ""
+}
+
 // RegisterExternal handles POST /api/exchanges/register-external
 // Auth required (bank API key from context).
 func (h *ExchangeRegistryHandler) RegisterExternal(c *gin.Context) {
 	bankID := c.MustGet("bank_id").(uint64)
 
-	var req struct {
-		Name    string `json:"name" binding:"required"`
-		BaseURL string `json:"base_url" binding:"required"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		middleware.ApiError(c, http.StatusBadRequest, "validation_error", err.Error())
-		return
-	}
-	if !protocol.IsHTTPURL(req.BaseURL) {
-		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "base_url must be an http or https address")
+	var req externalAddress
+	if !req.read(c, &req) {
 		return
 	}
 
@@ -69,12 +87,13 @@ func (h *ExchangeRegistryHandler) RegisterExternal(c *gin.Context) {
 	}
 
 	ext := &model.ExternalExchange{
-		Name:        req.Name,
-		BaseURL:     req.BaseURL,
-		Source:      "bank",
-		BankID:      &bankID,
-		ProtocolKey: protocolKey,
-		Active:      true,
+		Name:         req.Name,
+		BaseURL:      req.BaseURL,
+		Source:       "bank",
+		BankID:       &bankID,
+		ProtocolKey:  protocolKey,
+		Active:       true,
+		WebSocketURL: req.WebSocketURL,
 	}
 
 	if err := h.extExchRepo.Create(ext); err != nil {
@@ -89,16 +108,10 @@ func (h *ExchangeRegistryHandler) RegisterExternal(c *gin.Context) {
 // Auth required.
 func (h *ExchangeRegistryHandler) AdminAddExternal(c *gin.Context) {
 	var req struct {
-		Name        string `json:"name" binding:"required"`
-		BaseURL     string `json:"base_url" binding:"required"`
+		externalAddress
 		ProtocolKey string `json:"protocol_key"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		middleware.ApiError(c, http.StatusBadRequest, "validation_error", err.Error())
-		return
-	}
-	if !protocol.IsHTTPURL(req.BaseURL) {
-		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "base_url must be an http or https address")
+	if !req.read(c, &req) {
 		return
 	}
 
@@ -113,11 +126,12 @@ func (h *ExchangeRegistryHandler) AdminAddExternal(c *gin.Context) {
 	}
 
 	ext := &model.ExternalExchange{
-		Name:        req.Name,
-		BaseURL:     req.BaseURL,
-		Source:      "manual",
-		ProtocolKey: protocolKey,
-		Active:      true,
+		Name:         req.Name,
+		BaseURL:      req.BaseURL,
+		Source:       "manual",
+		ProtocolKey:  protocolKey,
+		Active:       true,
+		WebSocketURL: req.WebSocketURL,
 	}
 
 	if err := h.extExchRepo.Create(ext); err != nil {
@@ -171,6 +185,7 @@ func (h *ExchangeRegistryHandler) DiscoverExchanges(c *gin.Context) {
 		Name   string `json:"name"`
 		URL    string `json:"url"`
 		Source string `json:"source"`
+		Active bool   `json:"active"` // always true: inactive ones are left out
 	}
 
 	var result []discoveredExchange
@@ -188,6 +203,7 @@ func (h *ExchangeRegistryHandler) DiscoverExchanges(c *gin.Context) {
 				Name:   e.Name,
 				URL:    fmt.Sprintf("%s/exchanges/%d/protocol", h.selfBaseURL, e.ID),
 				Source: "simulated",
+				Active: true,
 			})
 		}
 	}
@@ -214,6 +230,7 @@ func (h *ExchangeRegistryHandler) DiscoverExchanges(c *gin.Context) {
 				Name:   e.Name,
 				URL:    e.BaseURL,
 				Source: e.Source,
+				Active: e.Active,
 			})
 		}
 	}

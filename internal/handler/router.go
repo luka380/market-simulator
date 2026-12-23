@@ -2,6 +2,8 @@ package handler
 
 import (
 	"github.com/gin-gonic/gin"
+
+	"github.com/market-simulator/internal/external"
 	"github.com/market-simulator/internal/middleware"
 	"github.com/market-simulator/internal/protocol"
 )
@@ -18,7 +20,7 @@ func SetupRouter(
 	adminHandler *AdminHandler,
 	registryHandler *ExchangeRegistryHandler,
 	protocolProvider *protocol.ProviderHandler,
-	callbackHandler *protocol.CallbackHandler,
+	externalHandler *external.Handler,
 	wsHandler *protocol.WSHandler,
 	authMiddleware gin.HandlerFunc,
 	adminMiddleware gin.HandlerFunc,
@@ -118,12 +120,12 @@ func SetupRouter(
 	// WebSocket clients authenticate with their first message, not with a header
 	r.GET("/exchanges/:exchange_id/protocol/ws", perIP, wsHandler.HandleUpgrade)
 
-	// Protocol callbacks (this service as client)
-	callbacks := r.Group("/protocol", perIP)
+	// Exchanges on which the agents trade call these. The token proves who calls.
+	callbacks := r.Group("/protocol/:token", perIP)
 	{
-		callbacks.POST("/receive-stock", callbackHandler.ReceiveStock)
-		callbacks.POST("/receive-payment", callbackHandler.ReceivePayment)
-		callbacks.POST("/webhook/order-fill", callbackHandler.WebhookOrderFill)
+		callbacks.POST("/receive-stock", externalHandler.ReceiveStock)
+		callbacks.POST("/receive-payment", externalHandler.ReceivePayment)
+		callbacks.POST("/webhook/order-fill", externalHandler.WebhookOrderFill)
 	}
 
 	return r

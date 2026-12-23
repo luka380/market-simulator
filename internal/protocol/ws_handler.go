@@ -358,26 +358,8 @@ func (h *WSHandler) handleGetReservation(wsConn *WSConnection, req *WSRequest) {
 		return
 	}
 
-	res, matches, err := h.provider.marketSvc.GetReservation(wsConn.bankID, params.ReservationID)
-	if err != nil {
-		h.sendError(wsConn, req.ID, "not_found", err.Error())
-		return
-	}
-
-	// Resolve ticker and exchange context
-	ticker := ""
-	exchangeName := ""
-	if listing, lerr := h.provider.listingRepo.GetByID(res.ListingID); lerr == nil {
-		ticker = h.provider.listingRepo.Ticker(listing)
-		exchangeName = h.provider.resolveExchangeName(listing.ExchangeID)
-	}
-
-	h.sendResult(wsConn, req.ID, map[string]interface{}{
-		"reservation":   res,
-		"matches":       matches,
-		"ticker":        ticker,
-		"exchange_name": exchangeName,
-	})
+	reservation, problem := h.provider.reservation(wsConn.bankID, params.ReservationID)
+	h.send(wsConn, req.ID, reservation, problem)
 }
 
 func (h *WSHandler) handleConfirmReservation(wsConn *WSConnection, req *WSRequest) {

@@ -237,13 +237,6 @@ func (m *WSManager) SendToBank(bankID uint64, event WSEvent) (sent bool) {
 	return sent
 }
 
-// IsBankConnected checks if a bank has any active WebSocket connections.
-func (m *WSManager) IsBankConnected(bankID uint64) bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return len(m.byBankID[bankID]) > 0
-}
-
 // HasSubscribers reports whether any client subscribed to a channel.
 func (m *WSManager) HasSubscribers(channel string) bool {
 	m.mu.RLock()

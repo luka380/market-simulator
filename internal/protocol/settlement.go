@@ -18,9 +18,9 @@ import (
 // What a settlement message can say about stock or money. The protocol calls a
 // delivery of money a payment.
 const (
-	messageDelivery = "delivery"
-	messagePayment  = "payment"
-	messageReversal = "reversal"
+	MessageDelivery = "delivery"
+	MessagePayment  = "payment"
+	MessageReversal = "reversal"
 )
 
 // ErrSettlementFailed refuses stock or money for a settlement that has failed.
@@ -81,9 +81,9 @@ func (e *SettlementExecutor) Start(bankID, reservationID uint64, callbackURL str
 // deliver sends the exchange's part where it comes first: stock to a buyer, or
 // the money for a filled sell order. Then the client has to do its part.
 func (e *SettlementExecutor) deliver(settlement *model.ProtocolSettlement) {
-	message, next := messageDelivery, model.SettlementStockDelivered
+	message, next := MessageDelivery, model.SettlementStockDelivered
 	if settlement.Direction == "sell" {
-		message, next = messagePayment, model.SettlementPaymentSent
+		message, next = MessagePayment, model.SettlementPaymentSent
 	}
 	if _, err := e.send(settlement, message); err != nil {
 		e.fail(settlement, err.Error())
@@ -101,7 +101,7 @@ func (e *SettlementExecutor) deliver(settlement *model.ProtocolSettlement) {
 // pay sends the money for stock that a client delivered for its reservation. The
 // market trades when the client has accepted it.
 func (e *SettlementExecutor) pay(settlement *model.ProtocolSettlement) {
-	if _, err := e.send(settlement, messagePayment); err != nil {
+	if _, err := e.send(settlement, MessagePayment); err != nil {
 		e.fail(settlement, err.Error())
 		return
 	}
@@ -183,7 +183,7 @@ func (e *SettlementExecutor) reverse(settlement *model.ProtocolSettlement) {
 	if !claimed {
 		return // another goroutine is sending it, or it has ended
 	}
-	accepted, err := e.send(settlement, messageReversal)
+	accepted, err := e.send(settlement, MessageReversal)
 	switch {
 	case err == nil && accepted:
 		e.endReversal(settlement, "accepted")
@@ -247,7 +247,7 @@ func (e *SettlementExecutor) send(settlement *model.ProtocolSettlement, kind str
 	ref := SettlementReference{ReservationID: settlement.ReservationID, OrderID: settlement.OrderID, SettlementID: &settlement.ID}
 
 	if settlement.Direction == "sell" {
-		payment := ReceivePaymentRequest{SettlementReference: ref, Amount: settlement.TotalCost, Currency: currency, Type: kind}
+		payment := ReceivePaymentRequest{SettlementReference: ref, Amount: settlement.TotalCost, Currency: Currency, Type: kind}
 		if e.wsManager.SendToBank(settlement.BankID, WSEvent{Event: "receive_payment", Data: payment}) {
 			return false, nil
 		}
@@ -269,8 +269,8 @@ func (e *SettlementExecutor) send(settlement *model.ProtocolSettlement, kind str
 	return err == nil, err
 }
 
-// currency is what all prices and payments are in.
-const currency = "USD"
+// Currency is what all prices and payments are in.
+const Currency = "USD"
 
 // find returns the settlements of a bank that a message can be about.
 func (e *SettlementExecutor) find(bankID uint64, ref SettlementReference) ([]model.ProtocolSettlement, error) {
@@ -297,6 +297,19 @@ func (e *SettlementExecutor) find(bankID uint64, ref SettlementReference) ([]mod
 		return nil, errors.New("there is no such settlement")
 	}
 	return found, nil
+}
+
+// States describes the settlements of a reservation or order, oldest first.
+func (e *SettlementExecutor) States(bankID uint64, ref SettlementReference) []SettlementState {
+	settlements, err := e.find(bankID, ref)
+	if err != nil {
+		return nil // there are none
+	}
+	states := make([]SettlementState, 0, len(settlements))
+	for _, s := range settlements {
+		states = append(states, SettlementState{SettlementID: s.ID, Status: s.Status, Quantity: s.Quantity, Price: s.Price, TotalCost: s.TotalCost})
+	}
+	return states
 }
 
 // due returns the settlement that a client wants to do its part of. If an order
@@ -332,8 +345,8 @@ func (e *SettlementExecutor) due(bankID uint64, ref SettlementReference, directi
 // RecordPayment completes a purchase when the client pays for the stock.
 func (e *SettlementExecutor) RecordPayment(bankID uint64, req *ReceivePaymentRequest) error {
 	settlement, err := e.due(bankID, req.SettlementReference, "buy", func(s *model.ProtocolSettlement) error {
-		if req.Currency != currency {
-			return fmt.Errorf("payments have to be in %s", currency)
+		if req.Currency != Currency {
+			return fmt.Errorf("payments have to be in %s", Currency)
 		}
 		if !req.Amount.Equal(s.TotalCost) {
 			return fmt.Errorf("payment of %s does not match the amount due, %s", req.Amount, s.TotalCost)

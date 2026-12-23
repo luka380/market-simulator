@@ -7,8 +7,11 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"syscall"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 // callbackTimeout limits a whole call to another system, from looking up the
@@ -69,12 +72,11 @@ func addressAllowed(addr netip.Addr, allowPrivate bool) bool {
 	return addr.IsGlobalUnicast() && (addr.Is4() || publicIPv6.Contains(addr))
 }
 
-// NewHTTPClient returns the client for every call to an address that came from
-// a bank. The address is checked when the connection is opened, after the name
-// was resolved, so a name that points or later moves to an internal address is
-// refused too. Redirects are not followed.
-func NewHTTPClient(allowPrivate bool) *http.Client {
-	dialer := &net.Dialer{
+// newDialer returns a dialer that checks the address when the connection is
+// opened, after the name was resolved, so a name that points or later moves to
+// an internal address is refused too.
+func newDialer(allowPrivate bool) *net.Dialer {
+	return &net.Dialer{
 		Timeout: callbackTimeout / 2,
 		Control: func(_, address string, _ syscall.RawConn) error {
 			target, err := netip.ParseAddrPort(address)
@@ -84,11 +86,22 @@ func NewHTTPClient(allowPrivate bool) *http.Client {
 			return nil
 		},
 	}
+}
+
+// NewWSDialer returns the dialer for WebSocket addresses that came from a bank.
+func NewWSDialer(allowPrivate bool) *websocket.Dialer {
+	// No Proxy, see NewHTTPClient.
+	return &websocket.Dialer{NetDialContext: newDialer(allowPrivate).DialContext, HandshakeTimeout: callbackTimeout}
+}
+
+// NewHTTPClient returns the client for every call to an address that came from
+// a bank. Redirects are not followed.
+func NewHTTPClient(allowPrivate bool) *http.Client {
 	return &http.Client{
 		Timeout: callbackTimeout,
 		// No Proxy: a proxy would connect to the address instead of this check.
 		Transport: &http.Transport{
-			DialContext:         dialer.DialContext,
+			DialContext:         newDialer(allowPrivate).DialContext,
 			TLSHandshakeTimeout: callbackTimeout / 2,
 			MaxIdleConns:        20,
 			IdleConnTimeout:     30 * time.Second,
@@ -99,6 +112,15 @@ func NewHTTPClient(allowPrivate bool) *http.Client {
 
 // IsHTTPURL reports whether text is an absolute http or https address.
 func IsHTTPURL(text string) bool {
+	return isURL(text, "http", "https")
+}
+
+// IsWebSocketURL reports whether text is an absolute ws or wss address.
+func IsWebSocketURL(text string) bool {
+	return isURL(text, "ws", "wss")
+}
+
+func isURL(text string, schemes ...string) bool {
 	u, err := url.Parse(text)
-	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+	return err == nil && slices.Contains(schemes, u.Scheme) && u.Host != ""
 }

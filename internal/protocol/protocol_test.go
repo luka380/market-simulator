@@ -14,13 +14,11 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"github.com/market-simulator/internal/app"
 	"github.com/market-simulator/internal/cache"
-	"github.com/market-simulator/internal/handler"
-	"github.com/market-simulator/internal/middleware"
 	"github.com/market-simulator/internal/model"
 	"github.com/market-simulator/internal/orderbook"
 	"github.com/market-simulator/internal/protocol"
-	"github.com/market-simulator/internal/repository"
 	"github.com/market-simulator/internal/service"
 	"github.com/market-simulator/internal/testutil"
 )
@@ -70,38 +68,15 @@ func newExchangeWith(t *testing.T, s settings) *exchange {
 		s.timeout = time.Minute
 	}
 	db := testutil.NewDB(t)
-	limiter := middleware.NewRateLimiter(s.limit)
-	listingRepo, stockRepo := repository.NewListingRepository(db), repository.NewStockRepository(db)
-	futuresRepo, forexRepo := repository.NewFuturesRepository(db), repository.NewForexRepository(db)
-	optionRepo, exchangeRepo := repository.NewOptionRepository(db), repository.NewExchangeRepository(db)
-	ob, agentRepo, bankRepo := repository.NewOrderBookRepository(db), repository.NewAgentRepository(db), repository.NewBankRepository(db)
-	extRepo := repository.NewExternalExchangeRepository(db)
-
-	engine := orderbook.NewEngine(db, ob, repository.NewTradeRepository(db), listingRepo, agentRepo)
-	s.cache.Listen(engine)
-	marketSvc := service.NewMarketService(engine, db, repository.NewReservationRepository(db), repository.NewBankOrderRepository(db), time.Minute)
-	historySvc := service.NewHistoryService(nil, time.Now)
-	listingSvc := service.NewListingService(listingRepo, exchangeRepo, s.cache)
-	manager := protocol.NewWSManager()
-	feed := protocol.NewFeed(db, manager, protocol.NewWebhooks(s.callbacks, extRepo))
-	feed.Listen(engine)
-	marketSvc.OnReservationExpired(feed.ReservationExpired)
-	settlements := protocol.NewSettlementExecutor(marketSvc, repository.NewProtocolSettlementRepository(db), extRepo, manager, s.callbacks, s.timeout)
-	settlements.Listen(engine)
-	provider := protocol.NewProviderHandler(listingRepo, stockRepo, exchangeRepo, ob, historySvc, marketSvc, settlements, s.cache)
-
-	router := handler.SetupRouter(handler.NewBankHandler(bankRepo),
-		handler.NewExchangeHandler(service.NewExchangeService(exchangeRepo), listingSvc),
-		handler.NewSecurityHandler(service.NewSecurityService(stockRepo, futuresRepo, forexRepo, optionRepo, listingRepo)),
-		handler.NewListingHandler(listingSvc), handler.NewHistoryHandler(historySvc),
-		handler.NewAdminHandler(service.NewAdminService(db, repository.NewSystemSettingRepository(db), agentRepo)),
-		handler.NewExchangeRegistryHandler(extRepo, exchangeRepo, "http://self"),
-		provider, protocol.NewCallbackHandler(), protocol.NewWSHandler(manager, bankRepo, provider), middleware.APIKeyAuth(cache.Banks{Repo: bankRepo, Cache: s.cache}, limiter), middleware.AdminAuth(adminKey), limiter)
-	srv := httptest.NewServer(router)
+	simulator := app.New(db, app.Options{
+		Cache: s.cache, Now: time.Now, AdminKey: adminKey, SelfURL: "http://self", RateLimitPerMinute: s.limit,
+		Callbacks: s.callbacks, ReservationTTL: time.Minute, SettlementTimeout: s.timeout, AgentOrderTTL: time.Minute,
+	})
+	srv := httptest.NewServer(simulator.Router)
 	t.Cleanup(srv.Close)
 
 	listing := testutil.Listing(t, db, "TST", "100")
-	return &exchange{t: t, db: db, engine: engine, market: marketSvc, manager: manager, settlements: settlements, listing: listing, bank: testutil.Bank(t, db, "client"),
+	return &exchange{t: t, db: db, engine: simulator.Engine, market: simulator.Market, manager: simulator.WebSockets, settlements: simulator.Settlements, listing: listing, bank: testutil.Bank(t, db, "client"),
 		root: srv.URL, url: srv.URL + "/exchanges/1/protocol"}
 }
 
@@ -282,23 +257,6 @@ func TestRejectedDeliveryMarksTheSettlementFailed(t *testing.T) {
 		t.Fatal(err)
 	}
 	x.waitSettlement(res.ReservationID, "settlement_failed")
-}
-
-// The callback routes are public, so they must not touch provider records.
-func TestPublicCallbackCannotSettle(t *testing.T) {
-	x := newExchange(t)
-	id := uint64(1)
-	s := model.ProtocolSettlement{ReservationID: &id, Direction: "buy", Ticker: "TST", Quantity: 1,
-		Price: testutil.Dec("1"), TotalCost: testutil.Dec("1"), Status: "stock_delivered"}
-	if err := x.db.Create(&s).Error; err != nil {
-		t.Fatal(err)
-	}
-	err := protocol.NewClient(local, x.root+"/protocol", "").SendPayment(protocol.ReceivePaymentRequest{
-		SettlementReference: forReservation(id), Amount: testutil.Dec("1"), Currency: "USD", Type: "payment"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	x.waitSettlement(id, "stock_delivered")
 }
 
 func TestProtocolRejectsUnknownKeys(t *testing.T) {

@@ -15,10 +15,6 @@ func NewReservationRepository(db *gorm.DB) *ReservationRepository {
 	return &ReservationRepository{db: db}
 }
 
-func (r *ReservationRepository) Create(res *model.Reservation) error {
-	return r.db.Create(res).Error
-}
-
 func (r *ReservationRepository) GetByID(id uint64) (*model.Reservation, error) {
 	var res model.Reservation
 	err := r.db.First(&res, id).Error

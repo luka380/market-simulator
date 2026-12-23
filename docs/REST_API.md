@@ -207,13 +207,15 @@ Returns a unified list of simulated (internal) and external exchanges.
       "id": "sim-1",
       "name": "New York Stock Exchange",
       "url": "http://localhost:8080/exchanges/1/protocol",
-      "source": "simulated"
+      "source": "simulated",
+      "active": true
     },
     {
       "id": "ext-1",
       "name": "Partner Bank Exchange",
       "url": "https://partner.example.com/protocol",
-      "source": "bank"
+      "source": "bank",
+      "active": true
     }
   ]
 }
@@ -227,15 +229,18 @@ POST /api/exchanges/register-external
 
 **Auth:** Required (bank API key)
 
-Registers an external exchange from a bank. A protocol key is auto-generated. The simulator connects only to public addresses unless `ALLOW_PRIVATE_CALLBACKS` is `true`; see the protocol document.
+Registers the exchange of a bank, so that simulated agents can trade there. The simulator sends the generated `protocol_key` with its calls to the bank. It connects only to public addresses unless `ALLOW_PRIVATE_CALLBACKS` is `true`; see the protocol document.
 
 **Request Body:**
 ```json
 {
   "name": "Partner Bank Exchange",
-  "base_url": "https://partner.example.com/protocol"
+  "base_url": "https://partner.example.com/protocol",
+  "websocket_url": "wss://partner.example.com/protocol/ws"
 }
 ```
+
+`websocket_url` is optional. If it is given, the simulator prefers it.
 
 **Response:** `201 Created`
 ```json
@@ -248,6 +253,7 @@ Registers an external exchange from a bank. A protocol key is auto-generated. Th
     "bank_id": 3,
     "protocol_key": "dep_abc123...",
     "active": true,
+    "websocket_url": "wss://partner.example.com/protocol/ws",
     "created_at": "2026-01-15T10:00:00Z",
     "updated_at": "2026-01-15T10:00:00Z"
   }
@@ -262,14 +268,15 @@ POST /api/admin/exchanges/add-external
 
 **Auth:** `X-Admin-Key`
 
-Manually registers an external exchange (admin use). A protocol key can be supplied or auto-generated.
+Registers any external exchange. `protocol_key` is the key that this exchange has given to the simulator; without one, a key is generated. `websocket_url` is optional.
 
 **Request Body:**
 ```json
 {
   "name": "Faculty Team B Exchange",
   "base_url": "https://team-b.example.com/protocol",
-  "protocol_key": "dep_optional_custom_key"
+  "protocol_key": "ms_key_from_team_b",
+  "websocket_url": "wss://team-b.example.com/protocol/ws"
 }
 ```
 
@@ -743,12 +750,15 @@ GET /api/admin/stats
     "active_orders": 3200,
     "active_reservations": 45,
     "total_agents": 38,
-    "registered_banks": 12
+    "registered_banks": 12,
+    "external_trades_open": 2,
+    "external_trades_settled": 310,
+    "external_trades_failed": 4
   }
 }
 ```
 
-`todays_volume` counts the units traded since the trading day began. Expired contracts and trades that were deleted after the retention time are not counted.
+`todays_volume` counts the units traded since the trading day began. Expired contracts and trades that were deleted after the retention time are not counted. The last three figures are about [external exchanges](PROTOCOL.md#8-the-simulator-as-a-client).
 
 ### Get Fast Mode
 
@@ -821,13 +831,13 @@ POST /api/admin/agent-external-trading
 
 **Auth:** `X-Admin-Key`
 
-Agents trade only on the simulated exchanges. Switching either direction on is refused with `501` and the code `not_supported`; only `false` is accepted.
+Lets the simulated agents buy and sell on the registered external exchanges, see [section 8 of the protocol](PROTOCOL.md#8-the-simulator-as-a-client). Both fields are required. What the agents have begun is completed after switching off.
 
 **Request Body:**
 ```json
 {
-  "buy_enabled": false,
-  "sell_enabled": false
+  "buy_enabled": true,
+  "sell_enabled": true
 }
 ```
 
@@ -835,8 +845,8 @@ Agents trade only on the simulated exchanges. Switching either direction on is r
 ```json
 {
   "data": {
-    "buy_enabled": false,
-    "sell_enabled": false
+    "buy_enabled": true,
+    "sell_enabled": true
   }
 }
 ```

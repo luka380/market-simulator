@@ -94,6 +94,16 @@ func TestExternalExchangeNeedsAnHTTPAddress(t *testing.T) {
 			t.Errorf("base_url %s: got %d, want %d", url, got, want)
 		}
 	}
+	for url, want := range map[string]int{
+		"http://bank/protocol/ws": http.StatusBadRequest,
+		"ws://bank/protocol/ws":   http.StatusCreated,
+	} {
+		body := fmt.Sprintf(`{"name":"W","base_url":"https://w.example","websocket_url":%q}`, url)
+		got, answer := x.send("POST", "/api/admin/exchanges/add-external", "X-Admin-Key", adminKey, body)
+		if got != want || (want == http.StatusCreated && !strings.Contains(answer, url)) {
+			t.Errorf("websocket_url %s: got %d %s, want %d", url, got, answer, want)
+		}
+	}
 }
 
 // Both transports must refuse orders that would otherwise match at any price
@@ -191,7 +201,7 @@ func TestCallbackURLIsChecked(t *testing.T) {
 
 	// Without the WebSocket, the simulator would have to use the callback.
 	ws.Close()
-	for deadline := time.Now().Add(10 * time.Second); x.manager.IsBankConnected(x.bank.ID) && time.Now().Before(deadline); {
+	for deadline := time.Now().Add(10 * time.Second); x.manager.HasConnections() && time.Now().Before(deadline); {
 		time.Sleep(time.Millisecond)
 	}
 	if got := x.status("POST", path, "X-API-Key", x.bank.APIKey, `{"callback_url":"`+inside.URL+`"}`); got != http.StatusOK {
@@ -232,7 +242,7 @@ func TestRequestsAreLimitedPerBankAndAddress(t *testing.T) {
 		{"GET", me, "X-Forwarded-For", "203.0.113.9"},
 		{"GET", stats, "X-Admin-Key", "guess"},
 		{"POST", "/api/banks/register", "X-Admin-Key", "guess"},
-		{"POST", "/protocol/receive-stock", "X-Api-Key", ""},
+		{"POST", "/protocol/token/receive-stock", "X-Api-Key", ""},
 		{"GET", "/exchanges/1/protocol/ws", "X-Api-Key", ""},
 	} {
 		if got := x.status(try.method, try.path, try.header, try.value, ""); got != http.StatusTooManyRequests {
@@ -241,21 +251,23 @@ func TestRequestsAreLimitedPerBankAndAddress(t *testing.T) {
 	}
 }
 
-// Agents can reserve on other exchanges but not settle there, so the switch must
-// not pretend that it works.
-func TestExternalTradingCannotBeSwitchedOn(t *testing.T) {
+func TestExternalTradingSwitches(t *testing.T) {
 	x := newExchange(t)
 	const path = "/api/admin/agent-external-trading"
-	for body, want := range map[string]int{
-		`{"buy_enabled":true}`:                       http.StatusNotImplemented,
-		`{"sell_enabled":true}`:                      http.StatusNotImplemented,
-		`{"buy_enabled":false,"sell_enabled":false}`: http.StatusOK,
-	} {
-		if got := x.status("POST", path, "X-Admin-Key", adminKey, body); got != want {
-			t.Errorf("%s: got %d, want %d", body, got, want)
-		}
+	read := func() string {
+		_, body := x.send("GET", path, "X-Admin-Key", adminKey, "")
+		return body
 	}
-	if _, body := x.send("GET", path, "X-Admin-Key", adminKey, ""); body != `{"data":{"buy_enabled":false,"sell_enabled":false}}` {
-		t.Errorf("setting = %s", body)
+	if got := read(); got != `{"data":{"buy_enabled":false,"sell_enabled":false}}` {
+		t.Errorf("at the start: %s", got)
+	}
+	if got := x.status("POST", path, "X-Admin-Key", adminKey, `{"buy_enabled":true}`); got != http.StatusBadRequest {
+		t.Errorf("only one switch: %d", got)
+	}
+	if got := x.status("POST", path, "X-Admin-Key", adminKey, `{"buy_enabled":true,"sell_enabled":false}`); got != http.StatusOK {
+		t.Errorf("switching on: %d", got)
+	}
+	if got := read(); got != `{"data":{"buy_enabled":true,"sell_enabled":false}}` {
+		t.Errorf("after switching on: %s", got)
 	}
 }

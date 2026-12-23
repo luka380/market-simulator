@@ -40,6 +40,7 @@ type SimulationLoop struct {
 	rng          *rand.Rand
 	priceTicks   map[uint64][]decimal.Decimal // listingID → last N prices
 	now          func() time.Time             // the market's own time
+	external     Visitor                      // nil if agents stay here
 
 	lastTick          time.Time
 	marketTimePerTick time.Duration
@@ -54,11 +55,6 @@ type SimulationLoop struct {
 func NewSimulationLoop(
 	engine *orderbook.Engine,
 	db *gorm.DB,
-	agentRepo *repository.AgentRepository,
-	listingRepo *repository.ListingRepository,
-	exchangeRepo *repository.ExchangeRepository,
-	obRepo *repository.OrderBookRepository,
-	settingRepo *repository.SystemSettingRepository,
 	priceWriter *PriceWriter,
 	agents map[string]Agent,
 	tickInterval time.Duration,
@@ -70,11 +66,11 @@ func NewSimulationLoop(
 	return &SimulationLoop{
 		engine:       engine,
 		db:           db,
-		agentRepo:    agentRepo,
-		listingRepo:  listingRepo,
-		exchangeRepo: exchangeRepo,
-		obRepo:       obRepo,
-		settingRepo:  settingRepo,
+		agentRepo:    repository.NewAgentRepository(db),
+		listingRepo:  repository.NewListingRepository(db),
+		exchangeRepo: repository.NewExchangeRepository(db),
+		obRepo:       repository.NewOrderBookRepository(db),
+		settingRepo:  repository.NewSystemSettingRepository(db),
 		priceWriter:  priceWriter,
 		agents:       agents,
 		tickInterval: tickInterval,
@@ -87,6 +83,14 @@ func NewSimulationLoop(
 		priceTicks:   make(map[uint64][]decimal.Decimal),
 	}
 }
+
+// Visitor lets agents trade somewhere else as well. Visit must not wait.
+type Visitor interface {
+	Visit(agents []model.SimAgent, speed float64)
+}
+
+// AlsoVisit gives the agents another place to trade. Call it before Start.
+func (s *SimulationLoop) AlsoVisit(v Visitor) { s.external = v }
 
 func (s *SimulationLoop) Start(ctx context.Context) {
 	// Quotes that were filled before a restart have had their time to be renewed.
@@ -161,6 +165,9 @@ func (s *SimulationLoop) tick(_ context.Context) {
 	selected := min(max(int(float64(len(agents))*0.2*speed), 1), len(agents))
 	for _, i := range s.rng.Perm(len(agents))[:selected] {
 		s.act(&agents[i], m, speed)
+	}
+	if s.external != nil {
+		s.external.Visit(agents, speed)
 	}
 	s.closeDayTraders(agents, m, speed)
 	s.repostQuotes(m, speed)

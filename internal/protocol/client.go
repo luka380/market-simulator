@@ -3,6 +3,7 @@ package protocol
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,30 @@ import (
 // maxResponseBytes limits what is read from another system.
 const maxResponseBytes = 10 << 20
 
+// RemoteError is a request that the other system answered with an error. Other
+// errors mean that nobody knows whether it was carried out.
+type RemoteError struct {
+	Status        int // HTTP status, zero over a WebSocket
+	Code, Message string
+}
+
+func (e *RemoteError) Error() string { return e.Code + ": " + e.Message }
+
+// Refused reports whether err is the other system's final word: repeating the
+// request would not help.
+func Refused(err error) bool {
+	var remote *RemoteError
+	return errors.As(err, &remote) && remote.Status < 500 && remote.Code != "internal_error" && remote.Code != "rate_limited" ||
+		HasCode(err, "settlement_failed")
+}
+
+// HasCode reports whether the other system answered with this error code.
+func HasCode(err error, code string) bool {
+	var remote *RemoteError
+	return errors.As(err, &remote) && remote.Code == code
+}
+
+// Client calls an exchange, or a client of this one, over REST.
 type Client struct {
 	httpClient  *http.Client
 	baseURL     string
@@ -63,9 +88,9 @@ func (c *Client) doRequest(method, path string, body interface{}, result interfa
 			} `json:"error"`
 		}
 		if json.Unmarshal(respBody, &errResp) == nil && errResp.Error.Code != "" {
-			return fmt.Errorf("%s: %s", errResp.Error.Code, errResp.Error.Message)
+			return &RemoteError{resp.StatusCode, errResp.Error.Code, errResp.Error.Message}
 		}
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(respBody))
+		return &RemoteError{resp.StatusCode, "http_error", fmt.Sprintf("%s: %.200s", resp.Status, respBody)}
 	}
 
 	if result != nil {
@@ -97,6 +122,13 @@ func (c *Client) Reserve(ticker, direction string, qty int64) (*ReserveResponse,
 		Direction: direction,
 		Quantity:  qty,
 	}, &r)
+	return &r, err
+}
+
+// GetReservation returns the state of a reservation.
+func (c *Client) GetReservation(reservationID uint64) (*ReservationResponse, error) {
+	var r ReservationResponse
+	err := c.doRequest("GET", fmt.Sprintf("/reserve/%d", reservationID), nil, &r)
 	return &r, err
 }
 

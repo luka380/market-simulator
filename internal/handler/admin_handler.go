@@ -84,21 +84,26 @@ func (h *AdminHandler) SetFastMode(c *gin.Context) {
 }
 
 func (h *AdminHandler) GetExternalTrading(c *gin.Context) {
-	middleware.ApiSuccess(c, h.adminSvc.GetExternalTrading())
+	cfg, err := h.adminSvc.GetExternalTrading()
+	if err != nil {
+		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", err.Error())
+		return
+	}
+	middleware.ApiSuccess(c, cfg)
 }
 
 func (h *AdminHandler) SetExternalTrading(c *gin.Context) {
 	var req struct {
-		BuyEnabled  bool `json:"buy_enabled"`
-		SellEnabled bool `json:"sell_enabled"`
+		BuyEnabled  *bool `json:"buy_enabled" binding:"required"`
+		SellEnabled *bool `json:"sell_enabled" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		middleware.ApiError(c, http.StatusBadRequest, "validation_error", err.Error())
 		return
 	}
-	cfg, err := h.adminSvc.SetExternalTrading(req.BuyEnabled, req.SellEnabled)
-	if err != nil {
-		middleware.ApiError(c, http.StatusNotImplemented, "not_supported", err.Error())
+	cfg := &service.ExternalTradingConfig{BuyEnabled: *req.BuyEnabled, SellEnabled: *req.SellEnabled}
+	if err := h.adminSvc.SetExternalTrading(cfg); err != nil {
+		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", err.Error())
 		return
 	}
 	middleware.ApiSuccess(c, cfg)

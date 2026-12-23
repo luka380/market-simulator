@@ -206,6 +206,26 @@ func (h *ProviderHandler) reserve(bankID, exchangeID uint64, req ReserveRequest)
 	}, nil
 }
 
+// reservation describes a reservation of a bank and its settlement.
+func (h *ProviderHandler) reservation(bankID, reservationID uint64) (*ReservationResponse, *apiError) {
+	res, matches, err := h.marketSvc.GetReservation(bankID, reservationID)
+	if err != nil {
+		return nil, notFound(err.Error())
+	}
+	answer := &ReservationResponse{Reservation: *res, Matches: make([]ReservationMatchResponse, 0, len(matches))}
+	for _, m := range matches {
+		answer.Matches = append(answer.Matches, ReservationMatchResponse{EntryID: m.OrderBookEntryID, Price: m.Price, Quantity: m.Quantity})
+	}
+	if listing, err := h.listingRepo.GetByID(res.ListingID); err == nil {
+		answer.Ticker = h.listingRepo.Ticker(listing)
+		answer.ExchangeName = h.resolveExchangeName(listing.ExchangeID)
+	}
+	if states := h.settlements.States(bankID, SettlementReference{ReservationID: &res.ID}); len(states) > 0 {
+		answer.Settlement = &states[0]
+	}
+	return answer, nil
+}
+
 func (h *ProviderHandler) confirm(bankID, reservationID uint64, callbackURL string) (any, *apiError) {
 	err := h.settlements.Start(bankID, reservationID, callbackURL)
 	if errors.Is(err, service.ErrReservationExpired) {
@@ -221,9 +241,9 @@ func (h *ProviderHandler) confirm(bankID, reservationID uint64, callbackURL stri
 // reversal of a sale.
 func (h *ProviderHandler) receivePayment(bankID uint64, req *ReceivePaymentRequest) (*SettlementResponse, *apiError) {
 	switch req.Type {
-	case messagePayment:
+	case MessagePayment:
 		return settlementAnswer(h.settlements.RecordPayment(bankID, req), "payment_rejected")
-	case messageReversal:
+	case MessageReversal:
 		h.settlements.ReversalReceived(bankID, req.SettlementReference)
 		return settlementAnswer(nil, "")
 	}
@@ -234,9 +254,9 @@ func (h *ProviderHandler) receivePayment(bankID uint64, req *ReceivePaymentReque
 // of a purchase.
 func (h *ProviderHandler) receiveStock(bankID uint64, req *ReceiveStockRequest) (*SettlementResponse, *apiError) {
 	switch req.Type {
-	case messageDelivery:
+	case MessageDelivery:
 		return settlementAnswer(h.settlements.RecordStock(bankID, req), "delivery_rejected")
-	case messageReversal:
+	case MessageReversal:
 		h.settlements.ReversalReceived(bankID, req.SettlementReference)
 		return settlementAnswer(nil, "")
 	}
@@ -279,7 +299,9 @@ func (h *ProviderHandler) order(bankID, orderID uint64) (*OrderResponse, *apiErr
 	if err != nil {
 		return nil, notFound(err.Error())
 	}
-	return orderResponse(result), nil
+	answer := orderResponse(result)
+	answer.Settlements = h.settlements.States(bankID, SettlementReference{OrderID: &orderID})
+	return answer, nil
 }
 
 func (h *ProviderHandler) cancelOrder(bankID, orderID uint64) (*CancelOrderResponse, *apiError) {

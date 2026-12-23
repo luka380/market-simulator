@@ -37,6 +37,7 @@ func (m *market) age(by time.Duration) {
 	for _, change := range []string{
 		"UPDATE order_book_entries SET created_at = ?", "UPDATE trades SET executed_at = ?", "UPDATE bank_orders SET updated_at = ?",
 		"UPDATE reservations SET created_at = ?", "UPDATE protocol_settlements SET updated_at = ?",
+		"UPDATE external_orders SET updated_at = ?", "UPDATE external_trades SET updated_at = ?",
 	} {
 		if err := m.db.Exec(change, at).Error; err != nil {
 			m.t.Fatal(err)

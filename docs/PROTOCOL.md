@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-The Decentralized Exchange Protocol (DEP) enables inter-exchange trading between independent market simulator instances. This simulator is a **provider**: it exposes its order book to external clients. It does not trade on other exchanges itself.
+The Decentralized Exchange Protocol (DEP) enables inter-exchange trading between independent market simulator instances. This simulator is a **provider**: it exposes its order books to external clients. It is also a **client**: its simulated agents can trade on the exchanges of banks and other simulators, see [section 8](#8-the-simulator-as-a-client).
 
 ### Roles
 
@@ -245,12 +245,15 @@ GET /exchanges/:exchange_id/protocol/reserve/:id
     },
     "matches": [
       { "entry_id": 42, "price": "175.50", "quantity": 100 }
-    ]
+    ],
+    "ticker": "AAPL",
+    "exchange_name": "NYSE",
+    "settlement": { "settlement_id": 12, "status": "stock_delivered", "quantity": 100, "price": "175.50", "total_cost": "17550.00" }
   }
 }
 ```
 
-`status` is one of:
+`settlement` is there once the client has confirmed; its states are described in [section 4](#settlement-states). The `status` of the reservation is one of:
 
 | Status      | Meaning                                                                                  |
 |-------------|------------------------------------------------------------------------------------------|
@@ -367,7 +370,7 @@ POST /exchanges/:exchange_id/protocol/orders
 GET /exchanges/:exchange_id/protocol/orders/:id
 ```
 
-Returns current order status and fill history. Finished orders and reservations are deleted after `RETENTION_DAYS` (30 by default); after that the answer is `404`.
+Returns current order status and fill history in the form of the answer above. An order with a `callback_url` also has a list `settlements` with one entry for each fill: `{settlement_id, status, quantity, price, total_cost}`. Finished orders and reservations are deleted after `RETENTION_DAYS` (30 by default); after that the answer is `404`.
 
 #### Cancel Order
 
@@ -812,3 +815,39 @@ If the bank is **not connected** via WebSocket, the provider calls the `callback
 6. Receive fill event (server-pushed, no request needed)
    ← {"event": "order_fill", "data": {"order_id": 88, "fill": {"price": "52.00", "quantity": 10, "total_cost": "520.00", "filled_at": "..."}, "order_status": "filled", "filled_quantity": 10, "remaining_quantity": 0}}
 ```
+
+---
+
+## 8. The Simulator as a Client
+
+The operator can let simulated agents trade on external exchanges with `POST /api/admin/agent-external-trading`, separately for buying and selling. The exchanges come from `POST /api/exchanges/register-external` and `POST /api/admin/exchanges/add-external`. An external exchange has to offer the endpoints of section 3 below its `base_url`, or the methods of section 7 at its `websocket_url`. If both are given, the WebSocket is preferred and REST is used while it cannot be reached.
+
+In every tick about 5 % of the agents visit one of the exchanges. Each loads the stocks and decides with the strategy of its archetype. A market order becomes a reservation that the agent confirms at once, unless the price is more than 5 % worse than the listed one. A limit order is placed with `POST /orders` and cancelled after `AGENT_ORDER_TTL_SECONDS`.
+
+The agent's cash, or the units it sells, stay locked until the exchange reports that the settlement is complete. Agents sell on an external exchange only what they bought there. If an answer is lost, the simulator asks for the state of the reservation or order before it repeats anything, also after a restart. If an exchange does not answer for 24 hours, the trade is given up and the lock released.
+
+### Callback addresses
+
+For each reservation and order the simulator chooses a new `callback_url` below its `SELF_BASE_URL`, which the other exchange has to be able to reach:
+
+```
+{SELF_BASE_URL}/protocol/{token}/receive-stock
+{SELF_BASE_URL}/protocol/{token}/receive-payment
+{SELF_BASE_URL}/protocol/{token}/webhook/order-fill
+```
+
+The token is a random secret. It proves that the caller is the exchange that was told the address, so no other key is needed.
+
+| Answer            | HTTP Status | Meaning                                                       |
+|-------------------|-------------|---------------------------------------------------------------|
+| `accepted`        | 200         | Booked, or booked before. A reversal of something unknown is accepted too |
+| `not_found`       | 404         | Unknown token, or a reservation or order that does not belong to it |
+| `rejected`        | 409         | Not what was agreed: another ticker, quantity or price, or the trade has ended |
+
+### Connecting two simulators
+
+1. On simulator B, register simulator A as a bank with `POST /api/banks/register`. The answer contains an API key.
+2. On simulator A, call `POST /api/admin/exchanges/add-external` with that key as `protocol_key`, `http://b.example/exchanges/1/protocol` as `base_url` and, if wanted, `ws://b.example/exchanges/1/protocol/ws` as `websocket_url`.
+3. On simulator A, switch on `buy_enabled` and `sell_enabled`.
+
+`GET /api/admin/stats` on simulator A then counts the trades in `external_trades_settled`. On one machine or in one Docker network, both need `ALLOW_PRIVATE_CALLBACKS=true`.

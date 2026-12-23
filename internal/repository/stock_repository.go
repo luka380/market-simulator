@@ -39,18 +39,6 @@ func (r *StockRepository) ListAll() ([]model.Stock, error) {
 	return stocks, err
 }
 
-func (r *StockRepository) GetByID(id uint64) (*model.Stock, error) {
-	var stock model.Stock
-	err := r.db.First(&stock, id).Error
-	return &stock, err
-}
-
-func (r *StockRepository) Count() (int64, error) {
-	var count int64
-	err := r.db.Model(&model.Stock{}).Count(&count).Error
-	return count, err
-}
-
 func (r *StockRepository) ListPaginated(page, perPage int, filters StockFilters) ([]model.Stock, int64, error) {
 	var stocks []model.Stock
 	var total int64

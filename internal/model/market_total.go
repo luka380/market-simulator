@@ -19,6 +19,6 @@ func All() []any {
 		&Listing{}, &ListingDailyPrice{}, &OrderBookEntry{}, &Trade{},
 		&SimAgent{}, &SimAgentHolding{}, &MarketTotal{}, &Bank{}, &BankOrder{}, &BankOrderFill{},
 		&Reservation{}, &ReservationMatch{}, &SystemSetting{},
-		&ExternalExchange{}, &ProtocolSettlement{},
+		&ExternalExchange{}, &ProtocolSettlement{}, &ExternalHolding{}, &ExternalOrder{}, &ExternalTrade{},
 	}
 }

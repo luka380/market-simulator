@@ -225,7 +225,7 @@ func TestWSClientRoundTripAndClose(t *testing.T) {
 	x := newExchange(t)
 	x.quote("ask", "100", 1)
 	url := "ws" + strings.TrimPrefix(x.url, "http") + "/ws"
-	client, err := protocol.NewWSClient(url, x.bank.APIKey)
+	client, err := protocol.NewWSClient(protocol.NewWSDialer(true), url, x.bank.APIKey, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

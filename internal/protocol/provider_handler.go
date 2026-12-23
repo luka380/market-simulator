@@ -201,26 +201,8 @@ func (h *ProviderHandler) GetReservation(c *gin.Context) {
 		return
 	}
 
-	res, matches, err := h.marketSvc.GetReservation(bankID, resID)
-	if err != nil {
-		middleware.ApiError(c, http.StatusNotFound, "not_found", err.Error())
-		return
-	}
-
-	// Resolve ticker and exchange context for the reservation's listing
-	ticker := ""
-	exchangeName := ""
-	if listing, lerr := h.listingRepo.GetByID(res.ListingID); lerr == nil {
-		ticker = h.listingRepo.Ticker(listing)
-		exchangeName = h.resolveExchangeName(listing.ExchangeID)
-	}
-
-	middleware.ApiSuccess(c, gin.H{
-		"reservation":   res,
-		"matches":       matches,
-		"ticker":        ticker,
-		"exchange_name": exchangeName,
-	})
+	reservation, problem := h.reservation(bankID, resID)
+	respond(c, reservation, problem)
 }
 
 // ConfirmReservation confirms a pending reservation and starts its settlement.

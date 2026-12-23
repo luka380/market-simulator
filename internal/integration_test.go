@@ -682,7 +682,7 @@ func TestWSManagerBroadcast(t *testing.T) {
 	manager.BroadcastToExchange(1, protocol.WSEvent{Event: "price_update", Data: "test"}, "APXT")
 	manager.SendToBank(1, protocol.WSEvent{Event: "order_fill", Data: "test"})
 
-	if manager.IsBankConnected(1) {
+	if manager.HasConnections() {
 		t.Error("expected no bank connected")
 	}
 }

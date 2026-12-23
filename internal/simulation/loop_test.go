@@ -46,9 +46,7 @@ func newLoop(t *testing.T) *SimulationLoop {
 			}
 		}
 	}
-	return NewSimulationLoop(engine, db, agents, listings, repository.NewExchangeRepository(db), ob,
-		repository.NewSystemSettingRepository(db),
-		NewPriceWriter(nil), impls, time.Second, 5*time.Minute, contracts.NewExpirer(db, engine), r, time.Now)
+	return NewSimulationLoop(engine, db, NewPriceWriter(nil), impls, time.Second, 5*time.Minute, contracts.NewExpirer(db, engine), r, time.Now)
 }
 
 func TestTicksTradeAndConserveCashAndUnits(t *testing.T) {

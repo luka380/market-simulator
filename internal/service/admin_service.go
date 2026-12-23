@@ -20,6 +20,10 @@ type MarketStats struct {
 	ActiveReservations int64 `json:"active_reservations"`
 	TotalAgents        int64 `json:"total_agents"`
 	RegisteredBanks    int64 `json:"registered_banks"`
+	// What the agents do on external exchanges
+	ExternalTradesOpen    int64 `json:"external_trades_open"`
+	ExternalTradesSettled int64 `json:"external_trades_settled"`
+	ExternalTradesFailed  int64 `json:"external_trades_failed"`
 }
 
 type AdminService struct {
@@ -55,37 +59,40 @@ func (s *AdminService) SetSimulationSpeed(tickSeconds int) error {
 
 func (s *AdminService) GetStats() (*MarketStats, error) {
 	stats := &MarketStats{}
-
-	s.db.Table("listings").Where("expired_at IS NULL").Count(&stats.TotalListings)
-	s.db.Table("listings").Where("expired_at IS NULL").Select("COALESCE(SUM(volume), 0)").Scan(&stats.TodaysVolume)
-	s.db.Table("trades").Count(&stats.TotalTrades)
-	s.db.Table("order_book_entries").Where("status = 'active'").Count(&stats.ActiveOrders)
-	s.db.Table("reservations").Where("status IN ('pending','settling')").Count(&stats.ActiveReservations)
-	s.db.Table("sim_agents").Count(&stats.TotalAgents)
-	s.db.Table("banks").Count(&stats.RegisteredBanks)
-
+	for _, figure := range []struct {
+		into     *int64
+		table    string
+		where    string
+		selected string
+	}{
+		{&stats.TotalListings, "listings", "expired_at IS NULL", "COUNT(*)"},
+		{&stats.TodaysVolume, "listings", "expired_at IS NULL", "COALESCE(SUM(volume), 0)"},
+		{&stats.TotalTrades, "trades", "reversal_of IS NULL", "COUNT(*)"},
+		{&stats.ActiveOrders, "order_book_entries", "status = 'active'", "COUNT(*)"},
+		{&stats.ActiveReservations, "reservations", "status IN ('pending','settling')", "COUNT(*)"},
+		{&stats.TotalAgents, "sim_agents", "", "COUNT(*)"},
+		{&stats.RegisteredBanks, "banks", "", "COUNT(*)"},
+		{&stats.ExternalTradesOpen, "external_trades", "status NOT IN ('settled','failed')", "COUNT(*)"},
+		{&stats.ExternalTradesSettled, "external_trades", "status = 'settled'", "COUNT(*)"},
+		{&stats.ExternalTradesFailed, "external_trades", "status = 'failed'", "COUNT(*)"},
+	} {
+		if err := s.db.Table(figure.table).Select(figure.selected).Where(figure.where).Scan(figure.into).Error; err != nil {
+			return nil, fmt.Errorf("%s: %w", figure.table, err)
+		}
+	}
 	return stats, nil
 }
 
-func (s *AdminService) ListAgents() ([]AgentSummary, error) {
-	type result struct {
-		Archetype string
-		Count     int64
-	}
-	var results []result
-	if err := s.db.Table("sim_agents").Select("archetype, count(*) as count").Group("archetype").Find(&results).Error; err != nil {
-		return nil, err
-	}
-	var summaries []AgentSummary
-	for _, r := range results {
-		summaries = append(summaries, AgentSummary{Archetype: r.Archetype, Count: r.Count})
-	}
-	return summaries, nil
-}
-
+// AgentSummary counts the agents of one archetype.
 type AgentSummary struct {
 	Archetype string `json:"archetype"`
 	Count     int64  `json:"count"`
+}
+
+func (s *AdminService) ListAgents() ([]AgentSummary, error) {
+	summaries := []AgentSummary{}
+	err := s.db.Model(&model.SimAgent{}).Select("archetype, COUNT(*) AS count").Group("archetype").Order("archetype").Find(&summaries).Error
+	return summaries, err
 }
 
 func (s *AdminService) GetFastMode() (float64, error) {
@@ -107,26 +114,35 @@ func (s *AdminService) SetFastMode(multiplier float64) error {
 	return s.settingRepo.Set("fast_mode_multiplier", strconv.FormatFloat(multiplier, 'f', 2, 64))
 }
 
+// ExternalTradingConfig says whether the agents may trade on external exchanges.
 type ExternalTradingConfig struct {
 	BuyEnabled  bool `json:"buy_enabled"`
 	SellEnabled bool `json:"sell_enabled"`
 }
 
-// ErrExternalTradingUnsupported explains why agents cannot be sent to exchanges
-// of banks. The simulator could reserve there, but it has no place for units
-// that are listed elsewhere, and its callback routes cannot tell who delivers.
-var ErrExternalTradingUnsupported = errors.New("agents cannot trade on external exchanges: the simulator does not support the settlement as a client")
-
-func (s *AdminService) GetExternalTrading() *ExternalTradingConfig {
-	return &ExternalTradingConfig{}
+// GetExternalTrading returns the switches. Both are off until they are set.
+func (s *AdminService) GetExternalTrading() (*ExternalTradingConfig, error) {
+	cfg := &ExternalTradingConfig{}
+	for key, enabled := range map[string]*bool{model.SettingExternalBuy: &cfg.BuyEnabled, model.SettingExternalSell: &cfg.SellEnabled} {
+		value, err := s.settingRepo.Get(key)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+		*enabled = value == "true"
+	}
+	return cfg, nil
 }
 
-// SetExternalTrading accepts only what is the case anyway: both switched off.
-func (s *AdminService) SetExternalTrading(buy, sell bool) (*ExternalTradingConfig, error) {
-	if buy || sell {
-		return nil, ErrExternalTradingUnsupported
-	}
-	return s.GetExternalTrading(), nil
+// SetExternalTrading changes both switches. What the agents have begun on
+// external exchanges is completed in any case.
+func (s *AdminService) SetExternalTrading(cfg *ExternalTradingConfig) error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		settings := repository.NewSystemSettingRepository(tx)
+		if err := settings.Set(model.SettingExternalBuy, strconv.FormatBool(cfg.BuyEnabled)); err != nil {
+			return err
+		}
+		return settings.Set(model.SettingExternalSell, strconv.FormatBool(cfg.SellEnabled))
+	})
 }
 
 // ConservationReport compares what the agents own with what they should own.

@@ -338,3 +338,37 @@ func TestOpenInterestFollowsTrades(t *testing.T) {
 	}
 	want(100)
 }
+
+func TestRetentionDeletesEndedExternalTrades(t *testing.T) {
+	m := newMarket(t, time.Minute)
+	number, now := uint64(1), time.Now().UTC()
+	add := func(orderStatus, fillStatus, tradeStatus string) {
+		t.Helper()
+		order := model.ExternalOrder{Token: orderStatus + fillStatus, Status: orderStatus, ExpiresAt: now, NextTryAt: now}
+		if err := m.db.Create(&order).Error; err != nil {
+			t.Fatal(err)
+		}
+		for _, trade := range []model.ExternalTrade{{OrderID: &order.ID, Status: fillStatus}, {ReservationID: &number, Status: tradeStatus}} {
+			trade.NextTryAt = now
+			if err := m.db.Create(&trade).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	add(model.ExternalOrderClosed, model.ExternalTradeSettled, model.ExternalTradeFailed)
+	add(model.ExternalOrderOpen, model.ExternalTradeSettled, model.ExternalTradeDone)
+	retain := func(age time.Duration) (orders, trades int64) {
+		t.Helper()
+		m.age(age)
+		if _, err := service.NewRetentionService(m.db, time.Hour).DeleteBefore(context.Background(), now.Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		return m.count(&model.ExternalOrder{}), m.count(&model.ExternalTrade{})
+	}
+	if orders, trades := retain(time.Minute); orders != 2 || trades != 4 {
+		t.Errorf("too early: %d orders and %d trades left", orders, trades)
+	}
+	if orders, trades := retain(2 * time.Hour); orders != 1 || trades != 2 {
+		t.Errorf("%d orders and %d trades left, want the open order with its fill and one open trade", orders, trades)
+	}
+}

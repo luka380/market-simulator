@@ -27,6 +27,24 @@ func (r *ForexRepository) FindByTicker(ticker string) (*model.ForexPair, error) 
 	return &pair, err
 }
 
+// ForexFilters limits a list of pairs. Empty values mean no limit.
+type ForexFilters struct {
+	BaseCurrency string
+	Liquidity    string
+}
+
+func (r *ForexRepository) List(filters ForexFilters) ([]model.ForexPair, error) {
+	pairs := []model.ForexPair{}
+	q := r.db.Order("id")
+	if filters.BaseCurrency != "" {
+		q = q.Where("base_currency = ?", filters.BaseCurrency)
+	}
+	if filters.Liquidity != "" {
+		q = q.Where("liquidity = ?", filters.Liquidity)
+	}
+	return pairs, q.Find(&pairs).Error
+}
+
 func (r *ForexRepository) ListAll() ([]model.ForexPair, error) {
 	var pairs []model.ForexPair
 	err := r.db.Order("id").Find(&pairs).Error

@@ -18,6 +18,7 @@ import (
 
 	"github.com/market-simulator/internal/clock"
 	"github.com/market-simulator/internal/config"
+	"github.com/market-simulator/internal/contracts"
 	"github.com/market-simulator/internal/handler"
 	"github.com/market-simulator/internal/influx"
 	"github.com/market-simulator/internal/middleware"
@@ -198,7 +199,7 @@ func main() {
 			log.Printf("seeded %d stocks", stockCount)
 		}
 
-		futuresCount, err := seed.SeedFutures(db)
+		futuresCount, err := seed.SeedFutures(db, marketClock.Now())
 		if err != nil {
 			log.Printf("WARNING: futures seeding: %v", err)
 		} else {
@@ -212,7 +213,7 @@ func main() {
 			log.Printf("seeded %d forex pairs", forexCount)
 		}
 
-		optionCount, err := seed.SeedOptions(db, 30)
+		optionCount, err := seed.SeedOptions(db, 30, marketClock.Now())
 		if err != nil {
 			log.Printf("WARNING: option seeding: %v", err)
 		} else {
@@ -260,7 +261,7 @@ func main() {
 		}
 		tickInterval := time.Duration(cfg.SimulationTickSeconds) * time.Second
 		orderTTL := time.Duration(cfg.AgentOrderTTLSeconds) * time.Second
-		simLoop := simulation.NewSimulationLoop(engine, db, agentRepo, listingRepo, exchangeRepo, obRepo, settingRepo, priceWriter, agentImpls, tickInterval, orderTTL, rng, marketClock.Now)
+		simLoop := simulation.NewSimulationLoop(engine, db, agentRepo, listingRepo, exchangeRepo, obRepo, settingRepo, priceWriter, agentImpls, tickInterval, orderTTL, contracts.NewExpirer(db, engine), rng, marketClock.Now)
 		go simLoop.Start(ctx)
 		log.Println("simulation loop started")
 	}()

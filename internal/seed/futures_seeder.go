@@ -57,11 +57,7 @@ var monthLetter = map[int]string{
 // SeedFutures adds futures contracts to a database that has none.
 // It generates 2 contracts per commodity (settlement months 3 and 9 months from now).
 // Returns the number of contracts seeded and any error.
-func SeedFutures(db *gorm.DB) (int, error) {
-	return seedFutures(db, time.Now())
-}
-
-func seedFutures(db *gorm.DB, today time.Time) (int, error) {
+func SeedFutures(db *gorm.DB, today time.Time) (int, error) {
 	futuresRepo := repository.NewFuturesRepository(db)
 	exchangeRepo := repository.NewExchangeRepository(db)
 

@@ -14,6 +14,7 @@ import (
 type MarketStats struct {
 	TotalListings      int64 `json:"total_listings"`
 	TotalTrades        int64 `json:"total_trades"`
+	TodaysVolume       int64 `json:"todays_volume"` // units traded this trading day
 	ActiveOrders       int64 `json:"active_orders"`
 	ActiveReservations int64 `json:"active_reservations"`
 	TotalAgents        int64 `json:"total_agents"`
@@ -54,7 +55,8 @@ func (s *AdminService) SetSimulationSpeed(tickSeconds int) error {
 func (s *AdminService) GetStats() (*MarketStats, error) {
 	stats := &MarketStats{}
 
-	s.db.Table("listings").Count(&stats.TotalListings)
+	s.db.Table("listings").Where("expired_at IS NULL").Count(&stats.TotalListings)
+	s.db.Table("listings").Where("expired_at IS NULL").Select("COALESCE(SUM(volume), 0)").Scan(&stats.TodaysVolume)
 	s.db.Table("trades").Count(&stats.TotalTrades)
 	s.db.Table("order_book_entries").Where("status = 'active'").Count(&stats.ActiveOrders)
 	s.db.Table("reservations").Where("status IN ('pending','settling')").Count(&stats.ActiveReservations)

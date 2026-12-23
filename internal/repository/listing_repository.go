@@ -11,6 +11,11 @@ type ListingFilters struct {
 	ExchangeID   uint64
 }
 
+// expiredIDs selects the contracts of a type that are no longer traded.
+func expiredIDs(db *gorm.DB, securityType string) *gorm.DB {
+	return db.Model(&model.Listing{}).Select("security_id").Where("security_type = ? AND expired_at IS NOT NULL", securityType)
+}
+
 // notExpired leaves out contracts that have reached their settlement date.
 const notExpired = "expired_at IS NULL"
 

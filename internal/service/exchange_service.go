@@ -13,8 +13,8 @@ func NewExchangeService(repo *repository.ExchangeRepository) *ExchangeService {
 	return &ExchangeService{repo: repo}
 }
 
-func (s *ExchangeService) ListAll() ([]model.StockExchange, error) {
-	return s.repo.ListAll()
+func (s *ExchangeService) List(filters repository.ExchangeFilters) ([]model.StockExchange, error) {
+	return s.repo.List(filters)
 }
 
 func (s *ExchangeService) GetByID(id uint64) (*model.StockExchange, error) {

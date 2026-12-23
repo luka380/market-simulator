@@ -10,6 +10,7 @@ import (
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 
+	"github.com/market-simulator/internal/contracts"
 	"github.com/market-simulator/internal/model"
 	"github.com/market-simulator/internal/orderbook"
 	"github.com/market-simulator/internal/repository"
@@ -30,6 +31,7 @@ type SimulationLoop struct {
 	agents       map[string]Agent // archetype → Agent implementation
 	tickInterval time.Duration
 	orderTTL     time.Duration // agent orders older than this are cancelled
+	expirer      *contracts.Expirer
 	rng          *rand.Rand
 	priceTicks   map[uint64][]decimal.Decimal // listingID → last N prices
 	now          func() time.Time             // the market's own time
@@ -51,6 +53,7 @@ func NewSimulationLoop(
 	agents map[string]Agent,
 	tickInterval time.Duration,
 	orderTTL time.Duration,
+	expirer *contracts.Expirer,
 	rng *rand.Rand,
 	now func() time.Time,
 ) *SimulationLoop {
@@ -66,6 +69,7 @@ func NewSimulationLoop(
 		agents:       agents,
 		tickInterval: tickInterval,
 		orderTTL:     orderTTL,
+		expirer:      expirer,
 		rng:          rng,
 		now:          now,
 		priceTicks:   make(map[uint64][]decimal.Decimal),
@@ -107,6 +111,13 @@ func (s *SimulationLoop) tick(_ context.Context) {
 	started, now := time.Now(), s.now()
 	if err := s.keepTime(now); err != nil {
 		log.Printf("WARN: sim tick: trading day: %v", err)
+	}
+	expired, err := s.expirer.ExpireDue(now)
+	if err != nil {
+		log.Printf("WARN: sim tick: expired contracts: %v", err)
+	}
+	for _, listingID := range expired {
+		delete(s.priceTicks, listingID)
 	}
 
 	// 1. Load all agents and group by archetype

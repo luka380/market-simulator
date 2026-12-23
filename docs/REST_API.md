@@ -123,6 +123,12 @@ GET /api/market/exchanges
 
 **Auth:** Required
 
+| Parameter  | Type   | In    | Description                          | Default |
+|------------|--------|-------|--------------------------------------|---------|
+| `currency` | string | query | Filter by currency, e.g. `USD`       | —       |
+| `polity`   | string | query | Filter by country, e.g. `Japan`      | —       |
+| `search`   | string | query | Part of the name, acronym or MIC     | —       |
+
 **Response:**
 ```json
 {
@@ -309,6 +315,7 @@ GET /api/market/stocks
 | `per_page`    | int    | query | Items per page                                           | 20      |
 | `exchange_id` | uint   | query | Filter by exchange (resolved via listings join)          | —       |
 | `sector`      | string | query | Filter by sector                                         | —       |
+| `search`      | string | query | Part of the ticker or name                               | —       |
 
 **Response:**
 ```json
@@ -395,6 +402,10 @@ GET /api/market/futures
 |------------|------|-------|----------------|---------|
 | `page`     | int  | query | Page number    | 1       |
 | `per_page` | int  | query | Items per page | 20      |
+| `exchange_id` | uint | query | Filter by exchange | — |
+| `settlement_before` | string | query | Only contracts that settle before this date, e.g. `2026-06-01` | — |
+
+Expired contracts are left out. They can still be read by ticker.
 
 **Response:**
 ```json
@@ -439,6 +450,11 @@ GET /api/market/forex
 ```
 
 **Auth:** Required
+
+| Parameter       | Type   | In    | Description                       | Default |
+|-----------------|--------|-------|-----------------------------------|---------|
+| `base_currency` | string | query | Filter by base currency, e.g. `EUR` | —     |
+| `liquidity`     | string | query | `high`, `medium` or `low`         | —       |
 
 **Response:**
 ```json
@@ -488,6 +504,11 @@ GET /api/market/options
 | `page`     | int  | query | Page number              | 1       |
 | `per_page` | int  | query | Items per page           | 20      |
 | `stock_id` | uint | query | Filter by underlying stock | —     |
+| `stock_ticker` | string | query | Filter by the ticker of the underlying stock | — |
+| `option_type` | string | query | `CALL` or `PUT` | — |
+| `settlement_date` | string | query | Only options that settle on this date, e.g. `2026-06-01` | — |
+
+Expired options are left out. They can still be read by ticker.
 
 **Response:**
 ```json
@@ -707,6 +728,7 @@ GET /api/admin/stats
   "data": {
     "total_listings": 500,
     "total_trades": 125000,
+    "todays_volume": 48210,
     "active_orders": 3200,
     "active_reservations": 45,
     "total_agents": 38,
@@ -714,6 +736,8 @@ GET /api/admin/stats
   }
 }
 ```
+
+`todays_volume` counts the units traded since the trading day began. Expired contracts and trades that were deleted after the retention time are not counted.
 
 ### Get Fast Mode
 

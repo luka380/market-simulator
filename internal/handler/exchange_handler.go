@@ -21,9 +21,12 @@ func NewExchangeHandler(svc *service.ExchangeService, listingSvc *service.Listin
 	return &ExchangeHandler{service: svc, listingSvc: listingSvc}
 }
 
-// List returns all stock exchanges.
+// List returns the stock exchanges, optionally filtered by currency, polity or a
+// search text.
 func (h *ExchangeHandler) List(c *gin.Context) {
-	exchanges, err := h.service.ListAll()
+	exchanges, err := h.service.List(repository.ExchangeFilters{
+		Currency: c.Query("currency"), Polity: c.Query("polity"), Search: c.Query("search"),
+	})
 	if err != nil {
 		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", "failed to fetch exchanges")
 		return

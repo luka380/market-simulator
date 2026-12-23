@@ -75,10 +75,10 @@ func TestSeedingOnALaterDayAddsNoContracts(t *testing.T) {
 	}
 	seedOn := func(day time.Time) {
 		t.Helper()
-		if _, err := seedOptions(db, 2, day); err != nil {
+		if _, err := SeedOptions(db, 2, day); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := seedFutures(db, day); err != nil {
+		if _, err := SeedFutures(db, day); err != nil {
 			t.Fatal(err)
 		}
 	}

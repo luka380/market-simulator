@@ -1,6 +1,8 @@
 package repository
 
 import (
+	"time"
+
 	"github.com/market-simulator/internal/model"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -39,13 +41,27 @@ func (r *FuturesRepository) Count() (int64, error) {
 	return count, err
 }
 
-// ListPaginated returns one page of contracts and the total number.
-func (r *FuturesRepository) ListPaginated(page, perPage int) ([]model.FuturesContract, int64, error) {
+// FuturesFilters limits a list of contracts. Zero values mean no limit.
+type FuturesFilters struct {
+	ExchangeID       uint64
+	SettlementBefore time.Time
+}
+
+// ListPaginated returns one page of the contracts that can be traded, and their
+// total number.
+func (r *FuturesRepository) ListPaginated(page, perPage int, filters FuturesFilters) ([]model.FuturesContract, int64, error) {
 	contracts := []model.FuturesContract{}
-	total, err := r.Count()
-	if err != nil {
+	var total int64
+	q := r.db.Model(&model.FuturesContract{}).Where("id NOT IN (?)", expiredIDs(r.db, "futures"))
+	if filters.ExchangeID != 0 {
+		q = q.Where("exchange_id = ?", filters.ExchangeID)
+	}
+	if !filters.SettlementBefore.IsZero() {
+		q = q.Where("settlement_date < ?", filters.SettlementBefore)
+	}
+	if err := q.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	err = r.db.Order("id").Offset((page - 1) * perPage).Limit(perPage).Find(&contracts).Error
+	err := q.Order("id").Offset((page - 1) * perPage).Limit(perPage).Find(&contracts).Error
 	return contracts, total, err
 }

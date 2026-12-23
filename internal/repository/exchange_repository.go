@@ -27,6 +27,28 @@ func (r *ExchangeRepository) FindByMIC(mic string) (*model.StockExchange, error)
 	return &exchange, err
 }
 
+// ExchangeFilters limits a list of exchanges. Empty values mean no limit.
+type ExchangeFilters struct {
+	Currency string
+	Polity   string
+	Search   string // part of the name, acronym or MIC
+}
+
+func (r *ExchangeRepository) List(filters ExchangeFilters) ([]model.StockExchange, error) {
+	exchanges := []model.StockExchange{}
+	q := r.db.Order("id")
+	if filters.Currency != "" {
+		q = q.Where("currency = ?", filters.Currency)
+	}
+	if filters.Polity != "" {
+		q = q.Where("polity = ?", filters.Polity)
+	}
+	if filters.Search != "" {
+		q = search(q, filters.Search, "name", "acronym", "mic_code")
+	}
+	return exchanges, q.Find(&exchanges).Error
+}
+
 func (r *ExchangeRepository) ListAll() ([]model.StockExchange, error) {
 	var exchanges []model.StockExchange
 	err := r.db.Order("id").Find(&exchanges).Error

@@ -4,6 +4,8 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/market-simulator/internal/middleware"
@@ -24,19 +26,15 @@ func NewSecurityHandler(svc *service.SecurityService) *SecurityHandler {
 func (h *SecurityHandler) ListStocks(c *gin.Context) {
 	page, perPage := middleware.Page(c)
 
-	exchangeID := uint64(0)
-	if v := c.Query("exchange_id"); v != "" {
-		parsed, err := strconv.ParseUint(v, 10, 64)
-		if err != nil {
-			middleware.ApiError(c, http.StatusBadRequest, "validation_error", "invalid exchange_id")
-			return
-		}
-		exchangeID = parsed
+	exchangeID, ok := queryID(c, "exchange_id")
+	if !ok {
+		return
 	}
 
 	filters := repository.StockFilters{
 		Sector:   c.Query("sector"),
 		Exchange: exchangeID,
+		Search:   c.Query("search"),
 	}
 
 	stocks, total, err := h.service.ListStocks(page, perPage, filters)
@@ -77,10 +75,21 @@ func (h *SecurityHandler) GetStockListings(c *gin.Context) {
 	middleware.ApiSuccess(c, listings)
 }
 
-// ListFutures returns a paginated list of futures contracts.
+// ListFutures returns a paginated list of futures contracts with optional
+// exchange and settlement filters.
 func (h *SecurityHandler) ListFutures(c *gin.Context) {
 	page, perPage := middleware.Page(c)
-	futures, total, err := h.service.ListFutures(page, perPage)
+	exchangeID, ok := queryID(c, "exchange_id")
+	if !ok {
+		return
+	}
+	before, ok := queryDate(c, "settlement_before")
+	if !ok {
+		return
+	}
+	futures, total, err := h.service.ListFutures(page, perPage, repository.FuturesFilters{
+		ExchangeID: exchangeID, SettlementBefore: before,
+	})
 	if err != nil {
 		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", "failed to fetch futures")
 		return
@@ -103,9 +112,12 @@ func (h *SecurityHandler) GetFutures(c *gin.Context) {
 	middleware.ApiSuccess(c, fc)
 }
 
-// ListForex returns all forex pairs.
+// ListForex returns the forex pairs, optionally of one base currency or
+// liquidity.
 func (h *SecurityHandler) ListForex(c *gin.Context) {
-	pairs, err := h.service.ListForex()
+	pairs, err := h.service.ListForex(repository.ForexFilters{
+		BaseCurrency: strings.ToUpper(c.Query("base_currency")), Liquidity: c.Query("liquidity"),
+	})
 	if err != nil {
 		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", "failed to fetch forex pairs")
 		return
@@ -128,26 +140,59 @@ func (h *SecurityHandler) GetForex(c *gin.Context) {
 	middleware.ApiSuccess(c, pair)
 }
 
-// ListOptions returns a paginated list of options with optional stock_id filter.
+// ListOptions returns a paginated list of options with optional stock, type and
+// settlement date filters.
 func (h *SecurityHandler) ListOptions(c *gin.Context) {
 	page, perPage := middleware.Page(c)
-
-	stockID := uint64(0)
-	if v := c.Query("stock_id"); v != "" {
-		parsed, err := strconv.ParseUint(v, 10, 64)
-		if err != nil {
-			middleware.ApiError(c, http.StatusBadRequest, "validation_error", "invalid stock_id")
-			return
-		}
-		stockID = parsed
+	stockID, ok := queryID(c, "stock_id")
+	if !ok {
+		return
+	}
+	settlement, ok := queryDate(c, "settlement_date")
+	if !ok {
+		return
+	}
+	kind := strings.ToUpper(c.Query("option_type"))
+	if kind != "" && kind != "CALL" && kind != "PUT" {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "option_type must be CALL or PUT")
+		return
 	}
 
-	options, total, err := h.service.ListOptions(page, perPage, stockID)
+	options, total, err := h.service.ListOptions(page, perPage, repository.OptionFilters{
+		StockID: stockID, StockTicker: c.Query("stock_ticker"), OptionType: kind, SettlementDate: settlement,
+	})
 	if err != nil {
 		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", "failed to fetch options")
 		return
 	}
 	middleware.ApiSuccessPaginated(c, options, page, perPage, total)
+}
+
+// queryID reads an optional ID from the query. It answers the request itself and
+// returns false if the value is not valid.
+func queryID(c *gin.Context, name string) (uint64, bool) {
+	text := c.Query(name)
+	if text == "" {
+		return 0, true
+	}
+	id, err := strconv.ParseUint(text, 10, 64)
+	if err != nil {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "invalid "+name)
+	}
+	return id, err == nil
+}
+
+// queryDate does the same for a date such as 2026-06-01.
+func queryDate(c *gin.Context, name string) (time.Time, bool) {
+	text := c.Query(name)
+	if text == "" {
+		return time.Time{}, true
+	}
+	date, err := time.Parse(time.DateOnly, text)
+	if err != nil {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", name+" must be a date such as 2026-06-01")
+	}
+	return date, err == nil
 }
 
 // GetOption returns a single option by ticker.

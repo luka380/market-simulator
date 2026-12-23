@@ -8,6 +8,7 @@ import (
 
 	"github.com/shopspring/decimal"
 
+	"github.com/market-simulator/internal/contracts"
 	"github.com/market-simulator/internal/model"
 	"github.com/market-simulator/internal/orderbook"
 	"github.com/market-simulator/internal/repository"
@@ -47,7 +48,7 @@ func newLoop(t *testing.T) *SimulationLoop {
 	}
 	return NewSimulationLoop(engine, db, agents, listings, repository.NewExchangeRepository(db), ob,
 		repository.NewSystemSettingRepository(db),
-		NewPriceWriter(nil), impls, time.Second, 5*time.Minute, r, time.Now)
+		NewPriceWriter(nil), impls, time.Second, 5*time.Minute, contracts.NewExpirer(db, engine), r, time.Now)
 }
 
 func TestTicksTradeAndConserveCashAndUnits(t *testing.T) {

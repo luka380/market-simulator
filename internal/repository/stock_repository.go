@@ -9,6 +9,7 @@ import (
 type StockFilters struct {
 	Sector   string
 	Exchange uint64
+	Search   string // part of the ticker or name
 }
 
 type StockRepository struct {
@@ -59,6 +60,9 @@ func (r *StockRepository) ListPaginated(page, perPage int, filters StockFilters)
 	}
 	if filters.Exchange != 0 {
 		q = q.Where("id IN (SELECT security_id FROM listings WHERE security_type = 'stock' AND exchange_id = ?)", filters.Exchange)
+	}
+	if filters.Search != "" {
+		q = search(q, filters.Search, "ticker", "name")
 	}
 	if err := q.Count(&total).Error; err != nil {
 		return nil, 0, err

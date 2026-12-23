@@ -49,7 +49,7 @@ func SeedOrderBooks(db *gorm.DB) error {
 	}
 
 	var listings []model.Listing
-	if err := db.Order("id").Find(&listings).Error; err != nil {
+	if err := db.Where("expired_at IS NULL").Order("id").Find(&listings).Error; err != nil {
 		return fmt.Errorf("orderbook seeder: load listings: %w", err)
 	}
 	if len(listings) == 0 {

@@ -69,6 +69,9 @@ func (s *MarketService) moveReservation(bankID, reservationID uint64, m move) er
 			return err
 		}
 		if !slices.Contains(m.from, reservation.Status) {
+			if reservation.Status == statusExpired && (m.to == statusSettling || m.to == statusConfirmed) {
+				return ErrReservationExpired
+			}
 			return fmt.Errorf("reservation status is %s, expected %s", reservation.Status, strings.Join(m.from, " or "))
 		}
 		if (m.to == statusSettling || m.to == statusConfirmed) && time.Now().After(reservation.ExpiresAt) {

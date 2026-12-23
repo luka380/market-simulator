@@ -195,3 +195,21 @@ func TestPaymentMustNameTheReservation(t *testing.T) {
 		t.Error("a payment for nothing was accepted")
 	}
 }
+
+func TestConfirmingAnExpiredReservationIsGone(t *testing.T) {
+	for _, noticed := range []bool{false, true} { // by the job that releases it
+		x := newExchangeWith(t, settings{callbacks: local, limit: 1000, ttl: time.Millisecond})
+		x.quote("ask", "100", 1)
+		x.send("POST", "/exchanges/1/protocol/reserve", "X-API-Key", x.bank.APIKey, `{"ticker":"TST","direction":"buy","quantity":1}`)
+		time.Sleep(5 * time.Millisecond)
+		if noticed {
+			if err := x.market.ExpireReservations(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		code, body := x.send("POST", "/exchanges/1/protocol/reserve/1/confirm", "X-API-Key", x.bank.APIKey, `{"callback_url":"http://client.example"}`)
+		if code != http.StatusGone || !strings.Contains(body, "reservation_expired") {
+			t.Errorf("released: %v: %d %s, want 410", noticed, code, body)
+		}
+	}
+}

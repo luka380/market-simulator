@@ -3,28 +3,40 @@
 // than real time, so that months can be watched in minutes.
 package clock
 
-import "time"
+import (
+	"sync"
+	"time"
+)
 
 // Clock is a time that started at a given moment and runs at a constant speed.
 type Clock struct {
-	start   time.Time // market time at the beginning
-	started time.Time // real time at the beginning
-	speed   int
+	mu     sync.Mutex
+	market time.Time // the time it showed last
+	real   time.Time // when that was
+	speed  int
 }
 
 // New returns a clock that shows start now. During each real second, speed
 // seconds pass on it.
 func New(start time.Time, speed int) *Clock {
-	return &Clock{start: start, started: time.Now(), speed: speed}
+	return &Clock{market: start.UTC(), real: time.Now(), speed: speed}
 }
 
 // Now returns the market time in UTC.
 func (c *Clock) Now() time.Time {
-	return c.at(time.Since(c.started))
+	return c.at(time.Now())
 }
 
-func (c *Clock) at(elapsed time.Duration) time.Time {
-	return c.start.Add(elapsed * time.Duration(c.speed)).UTC()
+// at moves the clock forward from its last reading. Counting from the start
+// would overflow a time.Duration after a day at the highest speed.
+func (c *Clock) at(real time.Time) time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if elapsed := real.Sub(c.real); elapsed > 0 {
+		c.market = c.market.Add(elapsed * time.Duration(c.speed))
+		c.real = real
+	}
+	return c.market
 }
 
 // Resume returns the time at which the clock of a restarted market should begin:

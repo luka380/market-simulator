@@ -14,10 +14,11 @@ const defaultHistoryDays = 30
 
 type HistoryService struct {
 	influxClient *influx.Client
+	now          func() time.Time // the market's time, in which prices are recorded
 }
 
-func NewHistoryService(influxClient *influx.Client) *HistoryService {
-	return &HistoryService{influxClient: influxClient}
+func NewHistoryService(influxClient *influx.Client, now func() time.Time) *HistoryService {
+	return &HistoryService{influxClient: influxClient, now: now}
 }
 
 // GetCandles returns OHLCV candles. The bounds are RFC 3339 times as received
@@ -30,7 +31,7 @@ func (s *HistoryService) GetCandles(listingID uint64, interval, fromText, toText
 	if _, err := influx.ParseInterval(interval); err != nil {
 		return nil, &validationError{"interval must be 1m, 5m, 15m, 1h, 4h, or 1d", ErrInvalidHistoryRequest}
 	}
-	now := time.Now()
+	now := s.now()
 	from, err := parseTime(fromText, now.AddDate(0, 0, -defaultHistoryDays))
 	if err != nil {
 		return nil, &validationError{"from must be RFC3339 format", ErrInvalidHistoryRequest}

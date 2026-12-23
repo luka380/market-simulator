@@ -77,7 +77,7 @@ func newExchangeWith(t *testing.T, s settings) *exchange {
 
 	engine := orderbook.NewEngine(db, ob, repository.NewTradeRepository(db), listingRepo, agentRepo)
 	marketSvc := service.NewMarketService(engine, db, repository.NewReservationRepository(db), repository.NewBankOrderRepository(db), time.Minute)
-	historySvc := service.NewHistoryService(nil)
+	historySvc := service.NewHistoryService(nil, time.Now)
 	listingSvc := service.NewListingService(listingRepo, exchangeRepo)
 	manager := protocol.NewWSManager()
 	feed := protocol.NewFeed(db, manager, protocol.NewWebhooks(s.callbacks, extRepo))

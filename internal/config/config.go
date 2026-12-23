@@ -36,6 +36,8 @@ type Config struct {
 	SettlementTimeoutSeconds int
 	ExchangeHoursEnabled     bool
 	AgentOrderTTLSeconds     int
+	// MarketClockSpeed is how many seconds pass in the market per real second.
+	MarketClockSpeed int
 
 	SeedStockCount  int
 	SeedAgentCount  int
@@ -77,6 +79,7 @@ func Load() (*Config, error) {
 		SettlementTimeoutSeconds: r.atLeast("SETTLEMENT_TIMEOUT_SECONDS", 15, 60),
 		ExchangeHoursEnabled:     r.boolean("EXCHANGE_HOURS_ENABLED", false),
 		AgentOrderTTLSeconds:     r.positive("AGENT_ORDER_TTL_SECONDS", 300),
+		MarketClockSpeed:         r.between("MARKET_CLOCK_SPEED", 1, 86400, 1),
 
 		SeedStockCount:  r.positive("SEED_STOCK_COUNT", 200),
 		SeedAgentCount:  r.positive("SEED_AGENT_COUNT", 100),
@@ -135,6 +138,14 @@ func (r *reader) atLeast(key string, lowest, fallback int) int {
 	i, err := strconv.Atoi(v)
 	if err != nil || i < lowest {
 		r.problems = append(r.problems, fmt.Sprintf("%s must be a whole number of at least %d, not %q", key, lowest, v))
+	}
+	return i
+}
+
+func (r *reader) between(key string, lowest, highest, fallback int) int {
+	i := r.atLeast(key, lowest, fallback)
+	if i > highest {
+		r.problems = append(r.problems, fmt.Sprintf("%s must not be more than %d", key, highest))
 	}
 	return i
 }

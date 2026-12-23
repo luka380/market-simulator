@@ -19,21 +19,20 @@ import (
 const maxPriceTicks = 50
 
 type SimulationLoop struct {
-	engine           *orderbook.Engine
-	db               *gorm.DB
-	agentRepo        *repository.AgentRepository
-	listingRepo      *repository.ListingRepository
-	exchangeRepo     *repository.ExchangeRepository
-	obRepo           *repository.OrderBookRepository
-	dailyPriceRepo   *repository.ListingDailyPriceRepository
-	settingRepo      *repository.SystemSettingRepository
-	priceWriter      *PriceWriter
-	agents           map[string]Agent // archetype → Agent implementation
-	tickInterval     time.Duration
-	orderTTL         time.Duration // agent orders older than this are cancelled
-	rng              *rand.Rand
-	priceTicks       map[uint64][]decimal.Decimal // listingID → last N prices
-	lastSnapshotDate time.Time
+	engine       *orderbook.Engine
+	db           *gorm.DB
+	agentRepo    *repository.AgentRepository
+	listingRepo  *repository.ListingRepository
+	exchangeRepo *repository.ExchangeRepository
+	obRepo       *repository.OrderBookRepository
+	settingRepo  *repository.SystemSettingRepository
+	priceWriter  *PriceWriter
+	agents       map[string]Agent // archetype → Agent implementation
+	tickInterval time.Duration
+	orderTTL     time.Duration // agent orders older than this are cancelled
+	rng          *rand.Rand
+	priceTicks   map[uint64][]decimal.Decimal // listingID → last N prices
+	now          func() time.Time             // the market's own time
 
 	// Trades up to lastTradeID are already part of the price history.
 	lastTradeID         uint64
@@ -47,29 +46,29 @@ func NewSimulationLoop(
 	listingRepo *repository.ListingRepository,
 	exchangeRepo *repository.ExchangeRepository,
 	obRepo *repository.OrderBookRepository,
-	dailyPriceRepo *repository.ListingDailyPriceRepository,
 	settingRepo *repository.SystemSettingRepository,
 	priceWriter *PriceWriter,
 	agents map[string]Agent,
 	tickInterval time.Duration,
 	orderTTL time.Duration,
 	rng *rand.Rand,
+	now func() time.Time,
 ) *SimulationLoop {
 	return &SimulationLoop{
-		engine:         engine,
-		db:             db,
-		agentRepo:      agentRepo,
-		listingRepo:    listingRepo,
-		exchangeRepo:   exchangeRepo,
-		obRepo:         obRepo,
-		dailyPriceRepo: dailyPriceRepo,
-		settingRepo:    settingRepo,
-		priceWriter:    priceWriter,
-		agents:         agents,
-		tickInterval:   tickInterval,
-		orderTTL:       orderTTL,
-		rng:            rng,
-		priceTicks:     make(map[uint64][]decimal.Decimal),
+		engine:       engine,
+		db:           db,
+		agentRepo:    agentRepo,
+		listingRepo:  listingRepo,
+		exchangeRepo: exchangeRepo,
+		obRepo:       obRepo,
+		settingRepo:  settingRepo,
+		priceWriter:  priceWriter,
+		agents:       agents,
+		tickInterval: tickInterval,
+		orderTTL:     orderTTL,
+		rng:          rng,
+		now:          now,
+		priceTicks:   make(map[uint64][]decimal.Decimal),
 	}
 }
 
@@ -105,6 +104,11 @@ func (s *SimulationLoop) configuredInterval() time.Duration {
 }
 
 func (s *SimulationLoop) tick(_ context.Context) {
+	started, now := time.Now(), s.now()
+	if err := s.keepTime(now); err != nil {
+		log.Printf("WARN: sim tick: trading day: %v", err)
+	}
+
 	// 1. Load all agents and group by archetype
 	allAgents, err := s.agentRepo.ListAll()
 	if err != nil {
@@ -133,7 +137,6 @@ func (s *SimulationLoop) tick(_ context.Context) {
 	}
 
 	// Determine which listings are open for agent trading
-	now := time.Now()
 	openListings := make(map[uint64]bool)
 	for _, listing := range listings {
 		if hoursOverride {
@@ -141,7 +144,7 @@ func (s *SimulationLoop) tick(_ context.Context) {
 			continue
 		}
 		if listing.SecurityType == "forex" {
-			weekday := now.Weekday()
+			weekday := now.UTC().Weekday()
 			openListings[listing.ID] = weekday != time.Saturday && weekday != time.Sunday
 			continue
 		}
@@ -261,17 +264,10 @@ func (s *SimulationLoop) tick(_ context.Context) {
 		}
 	}
 
-	log.Printf("tick: %d agents, %d trades, %d ms", selectedCount, totalTrades, time.Since(now).Milliseconds())
+	log.Printf("tick: %d agents, %d trades, %d ms", selectedCount, totalTrades, time.Since(started).Milliseconds())
 
 	// Cleanup stale agent orders
 	s.cleanupStaleAgentOrders(s.orderTTL)
-
-	// Check for daily snapshot
-	today := time.Now().UTC().Truncate(24 * time.Hour)
-	if s.lastSnapshotDate.Before(today) {
-		s.takeDailySnapshot(today)
-		s.lastSnapshotDate = today
-	}
 }
 
 // recordPrices adds the current price of every listing to the ticks the agents
@@ -289,39 +285,12 @@ func (s *SimulationLoop) recordPrices() {
 		}
 		s.priceTicks[listing.ID] = ticks
 	}
-	points, err := s.pricePoints(listings, time.Now())
+	points, err := s.pricePoints(listings, s.now())
 	if err != nil {
 		log.Printf("WARN: record prices: %v", err)
 		return
 	}
 	s.priceWriter.Write(points)
-}
-
-func (s *SimulationLoop) takeDailySnapshot(date time.Time) {
-	listings, err := s.listingRepo.ListAll()
-	if err != nil {
-		log.Printf("WARN: daily snapshot: load listings: %v", err)
-		return
-	}
-
-	prices := make([]model.ListingDailyPrice, 0, len(listings))
-	for _, listing := range listings {
-		prices = append(prices, model.ListingDailyPrice{
-			ListingID: listing.ID,
-			Date:      date,
-			Open:      listing.Price, // simplified: use current as both open and close
-			High:      listing.High,
-			Low:       listing.Low,
-			Close:     listing.Price,
-			Volume:    listing.Volume,
-		})
-	}
-	count, err := s.dailyPriceRepo.CreateMissing(prices)
-	if err != nil {
-		log.Printf("WARN: daily snapshot: %v", err)
-	}
-
-	log.Printf("daily snapshot: recorded %d listing prices for %s", count, date.Format("2006-01-02"))
 }
 
 // cleanupStaleAgentOrders cancels agent orders older than ttl and unlocks their reserved funds.

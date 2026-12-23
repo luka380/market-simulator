@@ -37,6 +37,7 @@ func TestInvalidValuesAreRejected(t *testing.T) {
 		"ALLOW_PRIVATE_CALLBACKS":    "10.0.0.0/8",
 		"RATE_LIMIT_PER_MINUTE":      "0",
 		"SETTLEMENT_TIMEOUT_SECONDS": "14",
+		"MARKET_CLOCK_SPEED":         "86401",
 	} {
 		t.Run(key, func(t *testing.T) {
 			setSecrets(t)

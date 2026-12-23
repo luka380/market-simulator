@@ -46,8 +46,8 @@ func newLoop(t *testing.T) *SimulationLoop {
 		}
 	}
 	return NewSimulationLoop(engine, db, agents, listings, repository.NewExchangeRepository(db), ob,
-		repository.NewListingDailyPriceRepository(db), repository.NewSystemSettingRepository(db),
-		NewPriceWriter(nil), impls, time.Second, 5*time.Minute, r)
+		repository.NewSystemSettingRepository(db),
+		NewPriceWriter(nil), impls, time.Second, 5*time.Minute, r, time.Now)
 }
 
 func TestTicksTradeAndConserveCashAndUnits(t *testing.T) {
@@ -244,14 +244,100 @@ func TestBestPricesMatchTheBook(t *testing.T) {
 	}
 }
 
-func TestDailySnapshotIsTakenOncePerDay(t *testing.T) {
+func TestTradingDayEndsOnceAtMidnight(t *testing.T) {
 	loop := newLoop(t)
-	day := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
-	loop.takeDailySnapshot(day)
-	loop.takeDailySnapshot(day) // as after a restart on the same day
-	var count int64
-	loop.db.Model(&model.ListingDailyPrice{}).Count(&count)
-	if count != 4 {
-		t.Errorf("%d daily prices for 4 listings, want 4", count)
+	noon := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	keep := func(now time.Time) {
+		t.Helper()
+		if err := loop.keepTime(now); err != nil {
+			t.Fatal(err)
+		}
 	}
+	trade := func(price string, qty int64) {
+		t.Helper()
+		if err := loop.engine.UpdateListingPrice(1, dec(price), qty); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listing := func() model.Listing {
+		var l model.Listing
+		loop.db.First(&l, 1)
+		return l
+	}
+	want := func(l model.Listing, open, high, low, price, change string, volume int64) {
+		t.Helper()
+		testutil.WantDecimal(t, "open", l.Open, open)
+		testutil.WantDecimal(t, "high", l.High, high)
+		testutil.WantDecimal(t, "low", l.Low, low)
+		testutil.WantDecimal(t, "price", l.Price, price)
+		testutil.WantDecimal(t, "change", l.Change, change)
+		if l.Volume != volume {
+			t.Errorf("volume = %d, want %d", l.Volume, volume)
+		}
+	}
+	days := func() (rows []model.ListingDailyPrice) {
+		loop.db.Where("listing_id = 1").Order("date").Find(&rows)
+		return rows
+	}
+
+	keep(noon)
+	trade("102", 5)
+	trade("99", 7)
+	trade("101", 1)
+	keep(noon.Add(11 * time.Hour)) // still the same day
+	want(listing(), "102", "102", "99", "101", "1", 13)
+	if n := len(days()); n != 0 {
+		t.Fatalf("%d days recorded before the first one ended", n)
+	}
+
+	keep(noon.Add(12 * time.Hour)) // midnight
+	want(listing(), "101", "101", "101", "101", "0", 0)
+	trade("103", 2)
+	keep(noon.Add(13 * time.Hour)) // also what a restart on the same day does
+	want(listing(), "101", "103", "101", "103", "2", 2)
+
+	recorded := days()
+	if len(recorded) != 1 || recorded[0].Date.Format(time.DateOnly) != "2026-01-02" || recorded[0].Volume != 13 {
+		t.Fatalf("recorded days: %+v", recorded)
+	}
+	testutil.WantDecimal(t, "recorded open", recorded[0].Open, "102")
+	testutil.WantDecimal(t, "recorded high", recorded[0].High, "102")
+	testutil.WantDecimal(t, "recorded low", recorded[0].Low, "99")
+	testutil.WantDecimal(t, "recorded close", recorded[0].Close, "101")
+
+	keep(noon.AddDate(0, 0, 5)) // the market was off for some days
+	if recorded = days(); len(recorded) != 2 || recorded[1].Date.Format(time.DateOnly) != "2026-01-03" || recorded[1].Volume != 2 {
+		t.Errorf("recorded days: %+v", recorded)
+	}
+	var all int64
+	loop.db.Model(&model.ListingDailyPrice{}).Count(&all)
+	if all != 8 {
+		t.Errorf("%d daily prices, want 2 days for 4 listings", all)
+	}
+}
+
+// Opening hours follow the market clock, not the time on the wall.
+func TestOpeningHoursFollowTheMarketClock(t *testing.T) {
+	loop := newLoop(t) // its exchanges are open from 09:00 to 17:00 UTC
+	if err := loop.settingRepo.Set("exchange_hours_enabled", "true"); err != nil {
+		t.Fatal(err)
+	}
+	orders := func(now time.Time) (n int64) {
+		loop.now = func() time.Time { return now }
+		loop.tick(context.Background())
+		loop.db.Model(&model.OrderBookEntry{}).Count(&n)
+		return n
+	}
+	friday := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	for name, closed := range map[string]time.Time{"night": friday.Add(9 * time.Hour), "Saturday": friday.AddDate(0, 0, 1)} {
+		if n := orders(closed); n != 0 {
+			t.Errorf("%s: %d orders", name, n)
+		}
+	}
+	for range 5 {
+		if orders(friday) > 0 {
+			return
+		}
+	}
+	t.Error("no orders at noon on a working day")
 }

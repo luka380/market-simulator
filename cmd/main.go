@@ -16,6 +16,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
+	"github.com/market-simulator/internal/clock"
 	"github.com/market-simulator/internal/config"
 	"github.com/market-simulator/internal/handler"
 	"github.com/market-simulator/internal/influx"
@@ -113,9 +114,11 @@ func main() {
 	listingSvc := service.NewListingService(listingRepo, exchangeRepo)
 	resTTL := time.Duration(cfg.ReservationTTLSeconds) * time.Second
 	marketSvc := service.NewMarketService(engine, db, resRepo, bankOrderRepo, resTTL)
-	dailyPriceRepo := repository.NewListingDailyPriceRepository(db)
-	historySvc := service.NewHistoryService(influxClient)
 	settingRepo := repository.NewSystemSettingRepository(db)
+	lastTime, _ := settingRepo.Get(simulation.SettingMarketTime) // empty on the first start
+	marketClock := clock.New(clock.Resume(lastTime), cfg.MarketClockSpeed)
+	log.Printf("market time is %s, speed %d", marketClock.Now().Format(time.RFC3339), cfg.MarketClockSpeed)
+	historySvc := service.NewHistoryService(influxClient, marketClock.Now)
 	adminSvc := service.NewAdminService(db, settingRepo, agentRepo)
 	// The admin API can change this later; the environment sets the first value.
 	if _, err := settingRepo.Get("exchange_hours_enabled"); errors.Is(err, gorm.ErrRecordNotFound) {
@@ -257,7 +260,7 @@ func main() {
 		}
 		tickInterval := time.Duration(cfg.SimulationTickSeconds) * time.Second
 		orderTTL := time.Duration(cfg.AgentOrderTTLSeconds) * time.Second
-		simLoop := simulation.NewSimulationLoop(engine, db, agentRepo, listingRepo, exchangeRepo, obRepo, dailyPriceRepo, settingRepo, priceWriter, agentImpls, tickInterval, orderTTL, rng)
+		simLoop := simulation.NewSimulationLoop(engine, db, agentRepo, listingRepo, exchangeRepo, obRepo, settingRepo, priceWriter, agentImpls, tickInterval, orderTTL, rng, marketClock.Now)
 		go simLoop.Start(ctx)
 		log.Println("simulation loop started")
 	}()

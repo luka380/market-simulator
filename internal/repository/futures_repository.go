@@ -29,7 +29,7 @@ func (r *FuturesRepository) FindByTicker(ticker string) (*model.FuturesContract,
 
 func (r *FuturesRepository) ListAll() ([]model.FuturesContract, error) {
 	var contracts []model.FuturesContract
-	err := r.db.Find(&contracts).Error
+	err := r.db.Order("id").Find(&contracts).Error
 	return contracts, err
 }
 

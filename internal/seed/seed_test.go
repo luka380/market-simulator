@@ -3,6 +3,8 @@ package seed
 import (
 	"testing"
 
+	"gorm.io/gorm"
+
 	"github.com/market-simulator/internal/model"
 	"github.com/market-simulator/internal/testutil"
 )
@@ -15,7 +17,7 @@ func TestSeedingAgainKeepsMarketPrices(t *testing.T) {
 		if _, err := LoadExchangesFromCSV(db, "no such file"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := SeedStocks(db, 5); err != nil {
+		if _, err := SeedStocks(db, 40); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := SeedListings(db); err != nil {
@@ -33,6 +35,12 @@ func TestSeedingAgainKeepsMarketPrices(t *testing.T) {
 	}
 	var count int64
 	db.Model(&model.Listing{}).Count(&count)
+
+	// PostgreSQL returns a changed row in a different place unless a query asks
+	// for an order. The seeders' random choices must not depend on that.
+	if err := db.Model(&model.Stock{}).Where("id <= 10").UpdateColumn("sector", gorm.Expr("sector")).Error; err != nil {
+		t.Fatal(err)
+	}
 
 	seedAll()
 

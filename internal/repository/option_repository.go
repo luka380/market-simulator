@@ -29,7 +29,7 @@ func (r *OptionRepository) FindByTicker(ticker string) (*model.Option, error) {
 
 func (r *OptionRepository) ListAll() ([]model.Option, error) {
 	var options []model.Option
-	err := r.db.Find(&options).Error
+	err := r.db.Order("id").Find(&options).Error
 	return options, err
 }
 

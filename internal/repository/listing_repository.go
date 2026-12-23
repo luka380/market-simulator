@@ -41,7 +41,7 @@ func (r *ListingRepository) FindBySecurityAndExchange(secID uint64, secType stri
 
 func (r *ListingRepository) ListAll() ([]model.Listing, error) {
 	var listings []model.Listing
-	err := r.db.Find(&listings).Error
+	err := r.db.Order("id").Find(&listings).Error
 	return listings, err
 }
 

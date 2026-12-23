@@ -27,7 +27,7 @@ func (r *AgentRepository) GetByID(id uint64) (*model.SimAgent, error) {
 
 func (r *AgentRepository) ListAll() ([]model.SimAgent, error) {
 	var agents []model.SimAgent
-	err := r.db.Find(&agents).Error
+	err := r.db.Order("id").Find(&agents).Error
 	return agents, err
 }
 

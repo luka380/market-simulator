@@ -171,7 +171,12 @@ func TestPricePointsCoverOnlyTheTimeSinceTheLastOnes(t *testing.T) {
 	loop.db.Order("id").Find(&listings)
 	traded, quiet := listings[0], listings[1]
 	trade := func(price string, qty int64) {
-		if err := loop.db.Create(&model.Trade{ListingID: traded.ID, Price: dec(price), Quantity: qty, ExecutedAt: time.Now()}).Error; err != nil {
+		order := model.OrderBookEntry{ListingID: traded.ID, Direction: "bid", OrderType: "market", Quantity: qty, Status: "filled"}
+		if err := loop.db.Create(&order).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := loop.db.Create(&model.Trade{ListingID: traded.ID, BuyEntryID: order.ID, SellEntryID: order.ID,
+			Price: dec(price), Quantity: qty, ExecutedAt: time.Now()}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}

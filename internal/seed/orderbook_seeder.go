@@ -41,7 +41,7 @@ func SeedOrderBooks(db *gorm.DB) error {
 
 	// Load all agents and listings.
 	var agents []model.SimAgent
-	if err := db.Find(&agents).Error; err != nil {
+	if err := db.Order("id").Find(&agents).Error; err != nil {
 		return fmt.Errorf("orderbook seeder: load agents: %w", err)
 	}
 	if len(agents) == 0 {
@@ -49,7 +49,7 @@ func SeedOrderBooks(db *gorm.DB) error {
 	}
 
 	var listings []model.Listing
-	if err := db.Find(&listings).Error; err != nil {
+	if err := db.Order("id").Find(&listings).Error; err != nil {
 		return fmt.Errorf("orderbook seeder: load listings: %w", err)
 	}
 	if len(listings) == 0 {
@@ -58,7 +58,7 @@ func SeedOrderBooks(db *gorm.DB) error {
 
 	// Load all holdings into a map for tracking available quantities.
 	var allHoldings []model.SimAgentHolding
-	db.Find(&allHoldings)
+	db.Order("id").Find(&allHoldings)
 	// holdingAvail tracks remaining available quantity per agent+listing
 	holdingAvail := make(map[holdingKey]int64)
 	for _, h := range allHoldings {

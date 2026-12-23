@@ -34,7 +34,7 @@ func (r *StockRepository) FindByTicker(ticker string) (*model.Stock, error) {
 
 func (r *StockRepository) ListAll() ([]model.Stock, error) {
 	var stocks []model.Stock
-	err := r.db.Find(&stocks).Error
+	err := r.db.Order("id").Find(&stocks).Error
 	return stocks, err
 }
 

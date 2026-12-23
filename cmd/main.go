@@ -227,7 +227,7 @@ func main() {
 		}
 
 		var allListings []model.Listing
-		db.Find(&allListings)
+		db.Order("id").Find(&allListings)
 		if n, err := seed.SeedHistory(influxClient, allListings, cfg.SeedHistoryDays); err != nil {
 			log.Printf("WARNING: history seeding: %v", err)
 		} else {

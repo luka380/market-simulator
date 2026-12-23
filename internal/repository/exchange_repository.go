@@ -29,7 +29,7 @@ func (r *ExchangeRepository) FindByMIC(mic string) (*model.StockExchange, error)
 
 func (r *ExchangeRepository) ListAll() ([]model.StockExchange, error) {
 	var exchanges []model.StockExchange
-	err := r.db.Find(&exchanges).Error
+	err := r.db.Order("id").Find(&exchanges).Error
 	return exchanges, err
 }
 

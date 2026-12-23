@@ -29,6 +29,6 @@ func (r *ForexRepository) FindByTicker(ticker string) (*model.ForexPair, error) 
 
 func (r *ForexRepository) ListAll() ([]model.ForexPair, error) {
 	var pairs []model.ForexPair
-	err := r.db.Find(&pairs).Error
+	err := r.db.Order("id").Find(&pairs).Error
 	return pairs, err
 }

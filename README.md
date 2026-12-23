@@ -162,6 +162,7 @@ To try this without writing a server, let the simulator play the client as well:
 
 ```bash
 ALLOW_PRIVATE_CALLBACKS=true docker compose up -d   # restarts the simulator with this setting
+sleep 10                                            # until it answers again
 export API=localhost:9090/exchanges/6/protocol
 curl -X POST -H "X-API-Key: $KEY" $API/reserve -d '{"ticker":"ARXS","direction":"buy","quantity":5}'
 ```

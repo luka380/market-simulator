@@ -219,7 +219,7 @@ POST /api/exchanges/register-external
 
 **Auth:** Required (bank API key)
 
-Registers an external exchange from a bank. A protocol key is auto-generated.
+Registers an external exchange from a bank. A protocol key is auto-generated. The simulator connects only to public addresses unless `ALLOW_PRIVATE_CALLBACKS` is `true`; see the protocol document.
 
 **Request Body:**
 ```json

@@ -251,6 +251,8 @@ Executes the reserved trades. Triggers the settlement saga.
 }
 ```
 
+`callback_url` must be a public `http` or `https` address. The simulator refuses to connect to loopback, private, link-local and cloud metadata addresses, also when a name resolves to one. `ALLOW_PRIVATE_CALLBACKS=true` permits loopback and private addresses for local development. Redirects are not followed and a call is given up after 10 seconds.
+
 **Response:**
 ```json
 {

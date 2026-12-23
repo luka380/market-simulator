@@ -369,6 +369,11 @@ func (h *ProviderHandler) ConfirmReservation(c *gin.Context) {
 		return
 	}
 
+	if !IsHTTPURL(req.CallbackURL) {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "callback_url must be an http or https address")
+		return
+	}
+
 	if err := h.confirmAndSettle(bankID, resID, req.CallbackURL); err != nil {
 		middleware.ApiError(c, http.StatusBadRequest, "confirm_failed", err.Error())
 		return

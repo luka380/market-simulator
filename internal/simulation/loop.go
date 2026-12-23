@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"math/rand"
+	"net/http"
 	"strconv"
 	"time"
 
@@ -33,6 +34,7 @@ type SimulationLoop struct {
 	tickInterval     time.Duration
 	orderTTL         time.Duration // agent orders older than this are cancelled
 	rng              *rand.Rand
+	httpClient       *http.Client                 // for exchanges of banks
 	priceTicks       map[uint64][]decimal.Decimal // listingID → last N prices
 	lastSnapshotDate time.Time
 
@@ -55,6 +57,7 @@ func NewSimulationLoop(
 	tickInterval time.Duration,
 	orderTTL time.Duration,
 	rng *rand.Rand,
+	httpClient *http.Client,
 ) *SimulationLoop {
 	return &SimulationLoop{
 		engine:         engine,
@@ -70,6 +73,7 @@ func NewSimulationLoop(
 		tickInterval:   tickInterval,
 		orderTTL:       orderTTL,
 		rng:            rng,
+		httpClient:     httpClient,
 		priceTicks:     make(map[uint64][]decimal.Decimal),
 	}
 }
@@ -387,7 +391,7 @@ func (s *SimulationLoop) tickExternalExchanges() {
 	for i := 0; i < externalCount && i < len(perm); i++ {
 		agent := allAgents[perm[i]]
 		ext := externals[s.rng.Intn(len(externals))]
-		client := protocol.NewClient(ext.BaseURL, ext.ProtocolKey)
+		client := protocol.NewClient(s.httpClient, ext.BaseURL, ext.ProtocolKey)
 
 		stocks, err := client.ListStocks()
 		if err != nil || len(stocks) == 0 {

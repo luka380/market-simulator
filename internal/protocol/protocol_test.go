@@ -33,18 +33,32 @@ func TestMain(m *testing.M) {
 
 const adminKey = "test-admin-key"
 
+// local may call the servers that the tests start on this machine.
+var local = protocol.NewHTTPClient(true)
+
 // exchange is a running simulator with one listed stock, TST, and one bank.
 type exchange struct {
 	t       *testing.T
 	db      *gorm.DB
 	engine  *orderbook.Engine
+	manager *protocol.WSManager
 	url     string // base URL of the protocol API of the listing's exchange
 	root    string
 	listing model.Listing
 	bank    model.Bank
 }
 
+// settings are the parts of the configuration that tests change.
+type settings struct {
+	callbacks *http.Client
+}
+
 func newExchange(t *testing.T) *exchange {
+	t.Helper()
+	return newExchangeWith(t, settings{callbacks: local})
+}
+
+func newExchangeWith(t *testing.T, s settings) *exchange {
 	t.Helper()
 	db := testutil.NewDB(t)
 	listingRepo, stockRepo := repository.NewListingRepository(db), repository.NewStockRepository(db)
@@ -59,7 +73,7 @@ func newExchange(t *testing.T) *exchange {
 	listingSvc := service.NewListingService(listingRepo, exchangeRepo)
 	manager := protocol.NewWSManager()
 	engine.OnTrade(protocol.NewTradeFeed(db, manager).Publish)
-	settlements := protocol.NewSettlementExecutor(repository.NewProtocolSettlementRepository(db), manager)
+	settlements := protocol.NewSettlementExecutor(repository.NewProtocolSettlementRepository(db), manager, s.callbacks)
 	provider := protocol.NewProviderHandler(listingRepo, stockRepo, exchangeRepo, ob, historySvc, marketSvc, extRepo, settlements)
 
 	router := handler.SetupRouter(handler.NewBankHandler(bankRepo),
@@ -73,7 +87,7 @@ func newExchange(t *testing.T) *exchange {
 	t.Cleanup(srv.Close)
 
 	listing := testutil.Listing(t, db, "TST", "100")
-	return &exchange{t: t, db: db, engine: engine, listing: listing, bank: testutil.Bank(t, db, "client"),
+	return &exchange{t: t, db: db, engine: engine, manager: manager, listing: listing, bank: testutil.Bank(t, db, "client"),
 		root: srv.URL, url: srv.URL + "/exchanges/1/protocol"}
 }
 
@@ -127,6 +141,12 @@ func newCounterparty(t *testing.T, code int) *counterparty {
 	return c
 }
 
+func (c *counterparty) calls() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.got)
+}
+
 func (c *counterparty) received(t *testing.T, path string, into any) {
 	t.Helper()
 	c.mu.Lock()
@@ -141,7 +161,7 @@ func TestBuySettlementDeliversStockAndWaitsForPayment(t *testing.T) {
 	x.quote("ask", "100", 3)
 	x.quote("ask", "101", 4)
 	back := newCounterparty(t, http.StatusOK)
-	client := protocol.NewClient(x.url, x.bank.APIKey) // authenticates with X-Protocol-Key
+	client := protocol.NewClient(local, x.url, x.bank.APIKey) // authenticates with X-Protocol-Key
 
 	res, err := client.Reserve("TST", "buy", 7)
 	if err != nil {
@@ -159,7 +179,7 @@ func TestBuySettlementDeliversStockAndWaitsForPayment(t *testing.T) {
 	}
 
 	pay := func(key, amount string) error {
-		return protocol.NewClient(x.url, key).SendPayment(protocol.ReceivePaymentRequest{
+		return protocol.NewClient(local, x.url, key).SendPayment(protocol.ReceivePaymentRequest{
 			ReservationID: &res.ReservationID, Amount: testutil.Dec(amount), Currency: "USD", Type: "payment",
 		})
 	}
@@ -183,7 +203,7 @@ func TestSellSettlementPaysTheClient(t *testing.T) {
 	x := newExchange(t)
 	x.quote("bid", "99", 5)
 	back := newCounterparty(t, http.StatusOK)
-	client := protocol.NewClient(x.url, x.bank.APIKey)
+	client := protocol.NewClient(local, x.url, x.bank.APIKey)
 	res, err := client.Reserve("TST", "sell", 5)
 	if err != nil {
 		t.Fatal(err)
@@ -201,7 +221,7 @@ func TestRejectedDeliveryMarksTheSettlementFailed(t *testing.T) {
 	x := newExchange(t)
 	x.quote("ask", "100", 1)
 	back := newCounterparty(t, http.StatusInternalServerError)
-	client := protocol.NewClient(x.url, x.bank.APIKey)
+	client := protocol.NewClient(local, x.url, x.bank.APIKey)
 	res, err := client.Reserve("TST", "buy", 1)
 	if err != nil {
 		t.Fatal(err)
@@ -221,7 +241,7 @@ func TestPublicCallbackCannotSettle(t *testing.T) {
 	if err := x.db.Create(&s).Error; err != nil {
 		t.Fatal(err)
 	}
-	err := protocol.NewClient(x.root+"/protocol", "").SendPayment(protocol.ReceivePaymentRequest{
+	err := protocol.NewClient(local, x.root+"/protocol", "").SendPayment(protocol.ReceivePaymentRequest{
 		ReservationID: &id, Amount: testutil.Dec("1"), Currency: "USD", Type: "payment"})
 	if err != nil {
 		t.Fatal(err)
@@ -232,7 +252,7 @@ func TestPublicCallbackCannotSettle(t *testing.T) {
 func TestProtocolRejectsUnknownKeys(t *testing.T) {
 	x := newExchange(t)
 	for _, key := range []string{"", "ms_wrong"} {
-		if _, err := protocol.NewClient(x.url, key).ListStocks(); err == nil || !strings.Contains(err.Error(), "unauthorized") {
+		if _, err := protocol.NewClient(local, x.url, key).ListStocks(); err == nil || !strings.Contains(err.Error(), "unauthorized") {
 			t.Errorf("key %q: err = %v, want unauthorized", key, err)
 		}
 	}
@@ -240,7 +260,7 @@ func TestProtocolRejectsUnknownKeys(t *testing.T) {
 
 func TestStandingOrderOverREST(t *testing.T) {
 	x := newExchange(t)
-	client := protocol.NewClient(x.url, x.bank.APIKey)
+	client := protocol.NewClient(local, x.url, x.bank.APIKey)
 	limit := testutil.Dec("100")
 	order, err := client.PlaceOrder(protocol.OrderRequest{Ticker: "TST", Direction: "buy", OrderType: "limit", Quantity: 10, LimitValue: &limit})
 	if err != nil {

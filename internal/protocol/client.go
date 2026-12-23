@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"time"
 )
+
+// maxResponseBytes limits what is read from another system.
+const maxResponseBytes = 10 << 20
 
 type Client struct {
 	httpClient  *http.Client
@@ -15,9 +17,11 @@ type Client struct {
 	protocolKey string
 }
 
-func NewClient(baseURL, protocolKey string) *Client {
+// NewClient returns a client for the exchange at baseURL. Use the HTTP client
+// from NewHTTPClient for any address that this service did not choose itself.
+func NewClient(httpClient *http.Client, baseURL, protocolKey string) *Client {
 	return &Client{
-		httpClient:  &http.Client{Timeout: 30 * time.Second},
+		httpClient:  httpClient,
 		baseURL:     baseURL,
 		protocolKey: protocolKey,
 	}
@@ -46,12 +50,12 @@ func (c *Client) doRequest(method, path string, body interface{}, result interfa
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
 		return fmt.Errorf("read response: %w", err)
 	}
 
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode >= 300 {
 		var errResp struct {
 			Error struct {
 				Code    string `json:"code"`

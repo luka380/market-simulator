@@ -129,7 +129,8 @@ func main() {
 	engine.OnTrade(protocol.NewTradeFeed(db, wsManager).Publish)
 
 	// Protocol components
-	settlementExecutor := protocol.NewSettlementExecutor(settlementRepo, wsManager)
+	callbackClient := protocol.NewHTTPClient(cfg.AllowPrivateCallbacks)
+	settlementExecutor := protocol.NewSettlementExecutor(settlementRepo, wsManager, callbackClient)
 	protocolProvider := protocol.NewProviderHandler(listingRepo, stockRepo, exchangeRepo, obRepo, historySvc, marketSvc, extExchRepo, settlementExecutor)
 	callbackHandler := protocol.NewCallbackHandler()
 	wsHandler := protocol.NewWSHandler(wsManager, bankRepo, protocolProvider)
@@ -251,7 +252,7 @@ func main() {
 		}
 		tickInterval := time.Duration(cfg.SimulationTickSeconds) * time.Second
 		orderTTL := time.Duration(cfg.AgentOrderTTLSeconds) * time.Second
-		simLoop := simulation.NewSimulationLoop(engine, db, agentRepo, listingRepo, exchangeRepo, obRepo, dailyPriceRepo, settingRepo, priceWriter, agentImpls, tickInterval, orderTTL, rng)
+		simLoop := simulation.NewSimulationLoop(engine, db, agentRepo, listingRepo, exchangeRepo, obRepo, dailyPriceRepo, settingRepo, priceWriter, agentImpls, tickInterval, orderTTL, rng, callbackClient)
 		go simLoop.Start(ctx)
 		log.Println("simulation loop started")
 	}()

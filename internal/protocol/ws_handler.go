@@ -437,6 +437,11 @@ func (h *WSHandler) handleConfirmReservation(wsConn *WSConnection, req *WSReques
 		return
 	}
 
+	if params.CallbackURL != "" && !IsHTTPURL(params.CallbackURL) {
+		h.sendError(wsConn, req.ID, "validation_error", "callback_url must be an http or https address")
+		return
+	}
+
 	if err := h.provider.confirmAndSettle(wsConn.bankID, params.ReservationID, params.CallbackURL); err != nil {
 		h.sendError(wsConn, req.ID, "confirm_failed", err.Error())
 		return

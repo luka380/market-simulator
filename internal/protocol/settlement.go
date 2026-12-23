@@ -3,6 +3,7 @@ package protocol
 import (
 	"fmt"
 	"log"
+	"net/http"
 
 	"github.com/shopspring/decimal"
 
@@ -13,10 +14,11 @@ import (
 type SettlementExecutor struct {
 	settlementRepo *repository.ProtocolSettlementRepository
 	wsManager      *WSManager
+	httpClient     *http.Client
 }
 
-func NewSettlementExecutor(settlementRepo *repository.ProtocolSettlementRepository, wsManager *WSManager) *SettlementExecutor {
-	return &SettlementExecutor{settlementRepo: settlementRepo, wsManager: wsManager}
+func NewSettlementExecutor(settlementRepo *repository.ProtocolSettlementRepository, wsManager *WSManager, httpClient *http.Client) *SettlementExecutor {
+	return &SettlementExecutor{settlementRepo: settlementRepo, wsManager: wsManager, httpClient: httpClient}
 }
 
 // Settle delivers what the exchange owes for a confirmed reservation: stock when
@@ -68,7 +70,7 @@ func (e *SettlementExecutor) ExecuteBuySettlement(settlement *model.ProtocolSett
 		Type:          "delivery",
 	}
 	e.deliver(settlement, bankID, WSEvent{Event: "receive_stock", Data: delivery},
-		func() error { return NewClient(counterpartyURL, counterpartyKey).DeliverStock(delivery) }, "stock_delivered")
+		func() error { return NewClient(e.httpClient, counterpartyURL, counterpartyKey).DeliverStock(delivery) }, "stock_delivered")
 }
 
 // ExecuteSellSettlement pays a client that sold stock to this exchange.
@@ -81,7 +83,7 @@ func (e *SettlementExecutor) ExecuteSellSettlement(settlement *model.ProtocolSet
 		Type:          "payment",
 	}
 	e.deliver(settlement, bankID, WSEvent{Event: "receive_payment", Data: payment},
-		func() error { return NewClient(counterpartyURL, counterpartyKey).SendPayment(payment) }, "settled")
+		func() error { return NewClient(e.httpClient, counterpartyURL, counterpartyKey).SendPayment(payment) }, "settled")
 }
 
 // RecordPayment completes a buy settlement when the client pays for the stock.
@@ -110,7 +112,7 @@ func (e *SettlementExecutor) RecordPayment(reservationID uint64, amount decimal.
 
 // CompensateBuySettlement reverses a failed buy settlement.
 func (e *SettlementExecutor) CompensateBuySettlement(settlement *model.ProtocolSettlement, counterpartyURL, counterpartyKey string) {
-	client := NewClient(counterpartyURL, counterpartyKey)
+	client := NewClient(e.httpClient, counterpartyURL, counterpartyKey)
 	if settlement.Status == "stock_delivered" {
 		err := client.DeliverStock(ReceiveStockRequest{
 			ReservationID: settlement.ReservationID,

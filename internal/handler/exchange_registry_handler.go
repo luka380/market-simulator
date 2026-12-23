@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/market-simulator/internal/middleware"
 	"github.com/market-simulator/internal/model"
+	"github.com/market-simulator/internal/protocol"
 	"github.com/market-simulator/internal/repository"
 )
 
@@ -44,12 +44,6 @@ func generateProtocolKey() (string, error) {
 	return "dep_" + hex.EncodeToString(b), nil
 }
 
-// isHTTPURL reports whether text is an absolute http or https address.
-func isHTTPURL(text string) bool {
-	u, err := url.Parse(text)
-	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
-}
-
 // RegisterExternal handles POST /api/exchanges/register-external
 // Auth required (bank API key from context).
 func (h *ExchangeRegistryHandler) RegisterExternal(c *gin.Context) {
@@ -63,7 +57,7 @@ func (h *ExchangeRegistryHandler) RegisterExternal(c *gin.Context) {
 		middleware.ApiError(c, http.StatusBadRequest, "validation_error", err.Error())
 		return
 	}
-	if !isHTTPURL(req.BaseURL) {
+	if !protocol.IsHTTPURL(req.BaseURL) {
 		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "base_url must be an http or https address")
 		return
 	}
@@ -103,7 +97,7 @@ func (h *ExchangeRegistryHandler) AdminAddExternal(c *gin.Context) {
 		middleware.ApiError(c, http.StatusBadRequest, "validation_error", err.Error())
 		return
 	}
-	if !isHTTPURL(req.BaseURL) {
+	if !protocol.IsHTTPURL(req.BaseURL) {
 		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "base_url must be an http or https address")
 		return
 	}

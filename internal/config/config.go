@@ -39,6 +39,9 @@ type Config struct {
 	SeedHistoryDays int
 
 	SelfBaseURL string
+
+	// AllowPrivateCallbacks permits calls to private and loopback addresses.
+	AllowPrivateCallbacks bool
 }
 
 // Load returns the configuration, or one error that lists every variable that
@@ -73,6 +76,8 @@ func Load() (*Config, error) {
 		SeedHistoryDays: r.positive("SEED_HISTORY_DAYS", 30),
 
 		SelfBaseURL: r.text("SELF_BASE_URL", "http://localhost:9090"),
+
+		AllowPrivateCallbacks: r.boolean("ALLOW_PRIVATE_CALLBACKS", false),
 	}
 	if len(r.problems) > 0 {
 		return nil, errors.New("invalid configuration (see .env.example): " + strings.Join(r.problems, "; "))

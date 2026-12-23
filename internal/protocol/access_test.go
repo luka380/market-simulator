@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/market-simulator/internal/model"
+	"github.com/market-simulator/internal/protocol"
 	"github.com/market-simulator/internal/testutil"
 )
 
@@ -162,5 +164,41 @@ func TestOnlyTheOperatorCanRegisterABank(t *testing.T) {
 	}
 	if got := x.status("POST", path, "X-Admin-Key", adminKey, body); got != http.StatusOK {
 		t.Errorf("admin key: got %d, want 200", got)
+	}
+}
+
+func TestCallbackURLIsChecked(t *testing.T) {
+	x := newExchangeWith(t, settings{callbacks: protocol.NewHTTPClient(false)})
+	x.quote("ask", "100", 1)
+	inside := newCounterparty(t, http.StatusOK) // listens on 127.0.0.1
+	ws := x.dial()
+	ws.login(x.bank.APIKey)
+	raw, code := ws.call("reserve", map[string]any{"ticker": "TST", "direction": "buy", "quantity": 1})
+	if code != "" {
+		t.Fatal(code)
+	}
+	var res protocol.ReserveResponse
+	_ = json.Unmarshal(raw, &res)
+	path := fmt.Sprintf("/exchanges/1/protocol/reserve/%d/confirm", res.ReservationID)
+
+	const file = "file:///etc/passwd"
+	if got := x.status("POST", path, "X-API-Key", x.bank.APIKey, `{"callback_url":"`+file+`"}`); got != http.StatusBadRequest {
+		t.Errorf("REST: got %d, want 400", got)
+	}
+	if _, code := ws.call("confirm_reservation", map[string]any{"reservation_id": res.ReservationID, "callback_url": file}); code != "validation_error" {
+		t.Errorf("WebSocket: got error %q, want validation_error", code)
+	}
+
+	// Without the WebSocket, the simulator would have to use the callback.
+	ws.Close()
+	for deadline := time.Now().Add(10 * time.Second); x.manager.IsBankConnected(x.bank.ID) && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	if got := x.status("POST", path, "X-API-Key", x.bank.APIKey, `{"callback_url":"`+inside.URL+`"}`); got != http.StatusOK {
+		t.Fatalf("confirm: got %d, want 200", got)
+	}
+	x.waitSettlement(res.ReservationID, "settlement_failed")
+	if n := inside.calls(); n != 0 {
+		t.Errorf("%d requests reached a server on a loopback address", n)
 	}
 }

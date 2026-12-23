@@ -228,10 +228,10 @@ func main() {
 
 		var allListings []model.Listing
 		db.Find(&allListings)
-		if err := seed.SeedHistory(influxClient, allListings, cfg.SeedHistoryDays); err != nil {
+		if n, err := seed.SeedHistory(influxClient, allListings, cfg.SeedHistoryDays); err != nil {
 			log.Printf("WARNING: history seeding: %v", err)
 		} else {
-			log.Printf("seeded %d days of price history", cfg.SeedHistoryDays)
+			log.Printf("seeded %d days of price history for %d listings", cfg.SeedHistoryDays, n)
 		}
 
 		log.Println("seeding complete!")

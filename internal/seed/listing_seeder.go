@@ -358,10 +358,10 @@ func SeedListings(db *gorm.DB) (int, error) {
 		return 0, nil
 	}
 
-	// Batch upsert with ON CONFLICT update.
+	// Listings that exist keep their price and volume: this runs on every start.
 	result := db.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "security_id"}, {Name: "security_type"}, {Name: "exchange_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"price", "high", "low", "change", "volume", "last_refresh"}),
+		DoNothing: true,
 	}).CreateInBatches(listings, 500)
 	if result.Error != nil {
 		return 0, fmt.Errorf("listing seeder: batch upsert: %w", result.Error)

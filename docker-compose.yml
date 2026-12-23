@@ -22,6 +22,7 @@ services:
       DOCKER_INFLUXDB_INIT_PASSWORD: ${INFLUX_ADMIN_PASSWORD:?set it in .env or run make env}
       DOCKER_INFLUXDB_INIT_ORG: ${INFLUX_ORG:-market-sim}
       DOCKER_INFLUXDB_INIT_BUCKET: ${INFLUX_BUCKET:-market-data}
+      DOCKER_INFLUXDB_INIT_RETENTION: 90d # older price points are deleted
       DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: ${INFLUX_TOKEN:?set it in .env or run make env}
     ports: ["127.0.0.1:8086:8086"]
     volumes: [influxdata:/var/lib/influxdb2]

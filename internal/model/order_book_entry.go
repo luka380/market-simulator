@@ -9,7 +9,7 @@ import (
 
 type OrderBookEntry struct {
 	ID                uint64           `gorm:"primaryKey;autoIncrement" json:"id"`
-	ListingID         uint64           `gorm:"not null;index:idx_orderbook_matching" json:"listing_id"`
+	ListingID         uint64           `gorm:"not null;index:idx_orderbook_matching;index:idx_orderbook_active,where:status = 'active'" json:"listing_id"`
 	Listing           Listing          `gorm:"foreignKey:ListingID" json:"-"`
 	Direction         string           `gorm:"type:varchar(4);not null;index:idx_orderbook_matching" json:"direction"`
 	OrderType         string           `gorm:"type:varchar(10);not null" json:"order_type"`

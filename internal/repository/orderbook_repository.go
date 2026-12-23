@@ -84,3 +84,46 @@ func (r *OrderBookRepository) BestAsk(listingID uint64) (*decimal.Decimal, error
 	}
 	return entry.Price, nil
 }
+
+// BestPrice holds the best resting prices of one listing; an empty side is zero.
+type BestPrice struct {
+	Bid, Ask decimal.Decimal
+}
+
+// BestPrices returns what BestBid and BestAsk return, for every listing that has
+// resting orders, in one query.
+func (r *OrderBookRepository) BestPrices() (map[uint64]BestPrice, error) {
+	var rows []struct {
+		ListingID uint64
+		Direction string
+		Highest   decimal.Decimal
+		Lowest    decimal.Decimal
+	}
+	err := r.db.Model(&model.OrderBookEntry{}).
+		Select("listing_id, direction, MAX(price) AS highest, MIN(price) AS lowest").
+		Where("status = 'active' AND order_type = 'limit' AND price IS NOT NULL").
+		Group("listing_id, direction").Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	best := make(map[uint64]BestPrice, len(rows))
+	for _, row := range rows {
+		b := best[row.ListingID]
+		if row.Direction == "bid" {
+			b.Bid = row.Highest
+		} else {
+			b.Ask = row.Lowest
+		}
+		best[row.ListingID] = b
+	}
+	return best, nil
+}
+
+// ListingsWithStops returns the listings that have stop orders waiting.
+func (r *OrderBookRepository) ListingsWithStops() ([]uint64, error) {
+	var ids []uint64
+	err := r.db.Model(&model.OrderBookEntry{}).
+		Where("status = 'active' AND order_type IN ('stop', 'stop_limit')").
+		Distinct().Order("listing_id").Pluck("listing_id", &ids).Error
+	return ids, err
+}

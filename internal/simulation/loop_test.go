@@ -162,3 +162,91 @@ func TestTickIntervalFollowsTheAdminSetting(t *testing.T) {
 		t.Errorf("with the setting: %s, want 7s", got)
 	}
 }
+
+// A price point covers the time since the previous one, because candles add up
+// the volumes of their points and take the extremes of their prices.
+func TestPricePointsCoverOnlyTheTimeSinceTheLastOnes(t *testing.T) {
+	loop := newLoop(t)
+	var listings []model.Listing
+	loop.db.Order("id").Find(&listings)
+	traded, quiet := listings[0], listings[1]
+	trade := func(price string, qty int64) {
+		if err := loop.db.Create(&model.Trade{ListingID: traded.ID, Price: dec(price), Quantity: qty, ExecutedAt: time.Now()}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	points := func() map[uint64][3]float64 {
+		t.Helper()
+		result, err := loop.pricePoints(listings, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		byListing := make(map[uint64][3]float64)
+		for _, p := range result {
+			byListing[p.ListingID] = [3]float64{p.High, p.Low, float64(p.Volume)}
+		}
+		return byListing
+	}
+
+	trade("90", 1000) // before the loop's first look at the market
+	points()
+	trade("104", 3)
+	trade("98", 4)
+	got := points()
+	if want := [3]float64{104, 98, 7}; got[traded.ID] != want {
+		t.Errorf("high, low, volume = %v, want %v", got[traded.ID], want)
+	}
+	if want := [3]float64{100, 100, 0}; got[quiet.ID] != want {
+		t.Errorf("without trades: high, low, volume = %v, want %v", got[quiet.ID], want)
+	}
+	if got := points(); got[traded.ID][2] != 0 {
+		t.Errorf("volume counted twice: %v", got[traded.ID])
+	}
+}
+
+func TestBestPricesMatchTheBook(t *testing.T) {
+	loop := newLoop(t)
+	for range 10 {
+		loop.tick(context.Background())
+	}
+	best, err := loop.obRepo.BestPrices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listings []model.Listing
+	loop.db.Find(&listings)
+	compared := 0
+	for _, l := range listings {
+		bid, _ := loop.obRepo.BestBid(l.ID)
+		ask, _ := loop.obRepo.BestAsk(l.ID)
+		for _, side := range []struct {
+			name string
+			one  *decimal.Decimal
+			all  decimal.Decimal
+		}{{"bid", bid, best[l.ID].Bid}, {"ask", ask, best[l.ID].Ask}} {
+			want := decimal.Zero
+			if side.one != nil {
+				want = *side.one
+				compared++
+			}
+			if !side.all.Sub(want).Abs().LessThan(dec("0.000001")) {
+				t.Errorf("listing %d: best %s = %s, want %s", l.ID, side.name, side.all, want)
+			}
+		}
+	}
+	if compared == 0 {
+		t.Error("the book was empty, nothing was compared")
+	}
+}
+
+func TestDailySnapshotIsTakenOncePerDay(t *testing.T) {
+	loop := newLoop(t)
+	day := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	loop.takeDailySnapshot(day)
+	loop.takeDailySnapshot(day) // as after a restart on the same day
+	var count int64
+	loop.db.Model(&model.ListingDailyPrice{}).Count(&count)
+	if count != 4 {
+		t.Errorf("%d daily prices for 4 listings, want 4", count)
+	}
+}

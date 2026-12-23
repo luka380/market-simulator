@@ -10,14 +10,15 @@ import (
 	"github.com/market-simulator/internal/model"
 )
 
-// SeedHistory generates synthetic price history for all listings and writes to InfluxDB.
-// Generates data at 30-minute intervals for the given number of days.
-// Safe to call multiple times — existing data is simply overwritten (InfluxDB is append-only by timestamp).
-func SeedHistory(influxClient *influx.Client, listings []model.Listing, days int) error {
-	if influxClient == nil {
-		log.Println("skipping history seeding: no InfluxDB client")
-		return nil
+// SeedHistory writes a synthetic price history, one point per 30 minutes over the
+// given number of days, for listings that have no history yet. It returns how
+// many listings that were.
+func SeedHistory(influxClient *influx.Client, listings []model.Listing, days int) (int, error) {
+	existing, err := influxClient.ListingsWithHistory(days)
+	if err != nil {
+		return 0, err
 	}
+	seeded := 0
 
 	rng := rand.New(rand.NewSource(42)) // deterministic
 
@@ -26,9 +27,10 @@ func SeedHistory(influxClient *influx.Client, listings []model.Listing, days int
 	var accumulated []influx.PricePoint
 
 	for i, listing := range listings {
-		if listing.Price.IsZero() {
+		if existing[listing.ID] || listing.Price.IsZero() {
 			continue
 		}
+		seeded++
 		seedPrice, _ := listing.Price.Float64()
 
 		// Different volatility by security type
@@ -48,7 +50,7 @@ func SeedHistory(influxClient *influx.Client, listings []model.Listing, days int
 		// Flush when accumulated enough
 		if len(accumulated) >= flushSize {
 			if err := influxClient.WriteBatch(accumulated); err != nil {
-				return err
+				return seeded, err
 			}
 			accumulated = accumulated[:0]
 		}
@@ -61,12 +63,11 @@ func SeedHistory(influxClient *influx.Client, listings []model.Listing, days int
 	// Flush remaining
 	if len(accumulated) > 0 {
 		if err := influxClient.WriteBatch(accumulated); err != nil {
-			return err
+			return seeded, err
 		}
 	}
 
-	log.Printf("history seeder: completed %d listings, %d days", len(listings), days)
-	return nil
+	return seeded, nil
 }
 
 // generateRandomWalk creates a random walk price series.

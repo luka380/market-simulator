@@ -16,6 +16,9 @@ import (
 	"github.com/market-simulator/internal/repository"
 )
 
+// maxPriceTicks is how many recent prices the agents can look back on.
+const maxPriceTicks = 50
+
 type SimulationLoop struct {
 	engine           *orderbook.Engine
 	db               *gorm.DB
@@ -32,6 +35,10 @@ type SimulationLoop struct {
 	rng              *rand.Rand
 	priceTicks       map[uint64][]decimal.Decimal // listingID → last N prices
 	lastSnapshotDate time.Time
+
+	// Trades up to lastTradeID are already part of the price history.
+	lastTradeID         uint64
+	priceHistoryStarted bool
 }
 
 func NewSimulationLoop(
@@ -148,20 +155,13 @@ func (s *SimulationLoop) tick(_ context.Context) {
 	}
 
 	// 3. Build market data snapshots
-	marketData := make(map[uint64]ListingSnapshot)
+	bestPrices, err := s.obRepo.BestPrices()
+	if err != nil {
+		log.Printf("WARN: sim tick: load best prices: %v", err)
+		return
+	}
+	marketData := make(map[uint64]ListingSnapshot, len(listings))
 	for _, listing := range listings {
-		bestBid, _ := s.obRepo.BestBid(listing.ID)
-		bestAsk, _ := s.obRepo.BestAsk(listing.ID)
-
-		bb := decimal.Zero
-		if bestBid != nil {
-			bb = *bestBid
-		}
-		ba := decimal.Zero
-		if bestAsk != nil {
-			ba = *bestAsk
-		}
-
 		// Bootstrap price ticks from listing price if empty
 		ticks := s.priceTicks[listing.ID]
 		if len(ticks) == 0 && !listing.Price.IsZero() {
@@ -174,8 +174,8 @@ func (s *SimulationLoop) tick(_ context.Context) {
 
 		marketData[listing.ID] = ListingSnapshot{
 			ListingID:  listing.ID,
-			BestBid:    bb,
-			BestAsk:    ba,
+			BestBid:    bestPrices[listing.ID].Bid,
+			BestAsk:    bestPrices[listing.ID].Ask,
 			LastPrice:  listing.Price,
 			Volume:     listing.Volume,
 			PriceTicks: ticks,
@@ -248,31 +248,21 @@ func (s *SimulationLoop) tick(_ context.Context) {
 		}
 	}
 
-	// 5. Update price ticks and write snapshots
-	for _, listing := range listings {
-		// Reload listing for latest price
-		updatedListing, err := s.listingRepo.GetByID(listing.ID)
-		if err != nil {
-			continue
-		}
-
-		ticks := s.priceTicks[listing.ID]
-		ticks = append(ticks, updatedListing.Price)
-		if len(ticks) > 50 {
-			ticks = ticks[len(ticks)-50:]
-		}
-		s.priceTicks[listing.ID] = ticks
-
-		// Write to InfluxDB
-		s.priceWriter.WritePriceSnapshot(updatedListing)
-	}
+	// 5. Update price ticks and write the price history
+	s.recordPrices()
 
 	// 6. Trigger stop orders
-	for _, listing := range listings {
-		_, _ = s.engine.CheckAndTriggerStops(listing.ID)
+	withStops, err := s.obRepo.ListingsWithStops()
+	if err != nil {
+		log.Printf("WARN: sim tick: load stop orders: %v", err)
+	}
+	for _, listingID := range withStops {
+		if _, err := s.engine.CheckAndTriggerStops(listingID); err != nil {
+			log.Printf("WARN: sim tick: stop orders of listing %d: %v", listingID, err)
+		}
 	}
 
-	log.Printf("tick: %d agents, %d trades", selectedCount, totalTrades)
+	log.Printf("tick: %d agents, %d trades, %d ms", selectedCount, totalTrades, time.Since(now).Milliseconds())
 
 	// Cleanup stale agent orders
 	s.cleanupStaleAgentOrders(s.orderTTL)
@@ -288,6 +278,29 @@ func (s *SimulationLoop) tick(_ context.Context) {
 	}
 }
 
+// recordPrices adds the current price of every listing to the ticks the agents
+// analyse and to the price history.
+func (s *SimulationLoop) recordPrices() {
+	listings, err := s.listingRepo.ListAll()
+	if err != nil {
+		log.Printf("WARN: record prices: load listings: %v", err)
+		return
+	}
+	for _, listing := range listings {
+		ticks := append(s.priceTicks[listing.ID], listing.Price)
+		if len(ticks) > maxPriceTicks {
+			ticks = ticks[len(ticks)-maxPriceTicks:]
+		}
+		s.priceTicks[listing.ID] = ticks
+	}
+	points, err := s.pricePoints(listings, time.Now())
+	if err != nil {
+		log.Printf("WARN: record prices: %v", err)
+		return
+	}
+	s.priceWriter.Write(points)
+}
+
 func (s *SimulationLoop) takeDailySnapshot(date time.Time) {
 	listings, err := s.listingRepo.ListAll()
 	if err != nil {
@@ -295,9 +308,9 @@ func (s *SimulationLoop) takeDailySnapshot(date time.Time) {
 		return
 	}
 
-	count := 0
+	prices := make([]model.ListingDailyPrice, 0, len(listings))
 	for _, listing := range listings {
-		dp := &model.ListingDailyPrice{
+		prices = append(prices, model.ListingDailyPrice{
 			ListingID: listing.ID,
 			Date:      date,
 			Open:      listing.Price, // simplified: use current as both open and close
@@ -305,11 +318,11 @@ func (s *SimulationLoop) takeDailySnapshot(date time.Time) {
 			Low:       listing.Low,
 			Close:     listing.Price,
 			Volume:    listing.Volume,
-		}
-		if err := s.dailyPriceRepo.Create(dp); err != nil {
-			continue // skip duplicates
-		}
-		count++
+		})
+	}
+	count, err := s.dailyPriceRepo.CreateMissing(prices)
+	if err != nil {
+		log.Printf("WARN: daily snapshot: %v", err)
 	}
 
 	log.Printf("daily snapshot: recorded %d listing prices for %s", count, date.Format("2006-01-02"))

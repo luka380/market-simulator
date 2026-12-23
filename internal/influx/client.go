@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"strconv"
 	"time"
 
 	influxdb2 "github.com/influxdata/influxdb-client-go/v2"
@@ -66,18 +67,6 @@ func (c *Client) Close() {
 	c.client.Close()
 }
 
-// WritePrice writes a single price point for the given listing to InfluxDB.
-func (c *Client) WritePrice(listingID uint64, price, high, low float64, volume int64, ts time.Time) error {
-	p := influxdb2.NewPointWithMeasurement("security_price").
-		AddTag("listing_id", fmt.Sprintf("%d", listingID)).
-		AddField("price", price).
-		AddField("high", high).
-		AddField("low", low).
-		AddField("volume", volume).
-		SetTime(ts)
-	return c.writeAPI.WritePoint(context.Background(), p)
-}
-
 // WriteBatch writes multiple PricePoints to InfluxDB using batched line protocol.
 // Points are collected into influxdb2 points and written in a single blocking call.
 func (c *Client) WriteBatch(points []PricePoint) error {
@@ -109,6 +98,25 @@ func (c *Client) WriteBatch(points []PricePoint) error {
 		}
 	}
 	return nil
+}
+
+// ListingsWithHistory returns the listings that have price points in the last
+// given number of days.
+func (c *Client) ListingsWithHistory(days int) (map[uint64]bool, error) {
+	query := fmt.Sprintf(`import "influxdata/influxdb/schema"
+schema.tagValues(bucket: %q, tag: "listing_id", start: -%dd)`, c.bucket, days)
+	result, err := c.queryAPI.Query(context.Background(), query)
+	if err != nil {
+		return nil, fmt.Errorf("influx query: %w", err)
+	}
+	listings := make(map[uint64]bool)
+	for result.Next() {
+		text, _ := result.Record().Value().(string)
+		if id, err := strconv.ParseUint(text, 10, 64); err == nil {
+			listings[id] = true
+		}
+	}
+	return listings, result.Err()
 }
 
 // QueryCandles queries raw price points from InfluxDB for the given listing and

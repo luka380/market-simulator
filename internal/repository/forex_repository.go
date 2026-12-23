@@ -1,6 +1,8 @@
 package repository
 
 import (
+	"strings"
+
 	"github.com/market-simulator/internal/model"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -25,8 +27,17 @@ func (r *ForexRepository) Upsert(pair *model.ForexPair) error {
 
 func (r *ForexRepository) FindByTicker(ticker string) (*model.ForexPair, error) {
 	var pair model.ForexPair
-	err := r.db.Where("ticker = ?", ticker).First(&pair).Error
+	err := r.db.Where("ticker IN ?", []string{ticker, PairTicker(ticker)}).First(&pair).Error
 	return &pair, err
+}
+
+// PairTicker spells the ticker of a currency pair with a slash. Clients can leave
+// it out: "EURUSD" is "EUR/USD".
+func PairTicker(ticker string) string {
+	if len(ticker) == 6 {
+		ticker = ticker[:3] + "/" + ticker[3:]
+	}
+	return strings.ToUpper(ticker)
 }
 
 // ForexFilters limits a list of pairs. Empty values mean no limit.

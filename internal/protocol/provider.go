@@ -196,7 +196,7 @@ func (h *ProviderHandler) reserve(bankID, exchangeID uint64, req ReserveRequest)
 	return &ReserveResponse{
 		ReservationID:   result.ReservationID,
 		Direction:       result.Direction,
-		Ticker:          req.Ticker,
+		Ticker:          h.listingRepo.Ticker(listing),
 		ListingID:       listing.ID,
 		Quantity:        result.TotalQuantity,
 		Price:           result.TotalPrice.DivRound(decimal.NewFromInt(result.TotalQuantity), 8),

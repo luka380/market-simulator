@@ -30,6 +30,8 @@ func SetupRouter(
 	// Without this, anyone could choose the address they are limited by with an
 	// X-Forwarded-For header.
 	_ = r.SetTrustedProxies(nil)
+	// The ticker EUR/USD arrives as EUR%2FUSD and must stay one part of the path.
+	r.UseRawPath = true
 	r.Use(middleware.BodyLimit(maxBodyBytes))
 
 	// Authenticated and limited per bank

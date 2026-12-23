@@ -43,7 +43,11 @@ func (r *ListingRepository) GetByID(id uint64) (*model.Listing, error) {
 func (r *ListingRepository) FindByTicker(exchangeID uint64, ticker string) (*model.Listing, error) {
 	named := r.db.Where("1 = 0")
 	for _, kind := range slices.Sorted(maps.Keys(securityTables)) {
-		named = named.Or("security_type = ? AND security_id IN (?)", kind, r.db.Table(securityTables[kind]).Select("id").Where("ticker = ?", ticker))
+		names := []string{ticker}
+		if kind == "forex" {
+			names = append(names, PairTicker(ticker))
+		}
+		named = named.Or("security_type = ? AND security_id IN (?)", kind, r.db.Table(securityTables[kind]).Select("id").Where("ticker IN ?", names))
 	}
 	var listing model.Listing
 	err := r.db.Where(notExpired).Where("exchange_id = ?", exchangeID).Where(named).First(&listing).Error

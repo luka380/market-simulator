@@ -371,7 +371,7 @@ func (e *SettlementExecutor) RecordPayment(bankID uint64, req *ReceivePaymentReq
 // follows, for an order the client has it already.
 func (e *SettlementExecutor) RecordStock(bankID uint64, req *ReceiveStockRequest) error {
 	settlement, err := e.due(bankID, req.SettlementReference, "sell", func(s *model.ProtocolSettlement) error {
-		if req.Ticker != s.Ticker || req.Quantity != s.Quantity {
+		if (req.Ticker != s.Ticker && repository.PairTicker(req.Ticker) != s.Ticker) || req.Quantity != s.Quantity {
 			return fmt.Errorf("delivery of %d %s does not match what is due, %d %s", req.Quantity, req.Ticker, s.Quantity, s.Ticker)
 		}
 		return nil

@@ -297,3 +297,29 @@ func TestStandingOrderOverREST(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// place sends an order as JSON and decodes the answer.
+func (x *exchange) place(key, order string) (int, protocol.OrderResponse) {
+	x.t.Helper()
+	code, body := x.send("POST", "/exchanges/1/protocol/orders", "X-API-Key", key, order)
+	var answer struct{ Data protocol.OrderResponse }
+	if err := json.Unmarshal([]byte(body), &answer); err != nil {
+		x.t.Fatalf("%s: %v", body, err)
+	}
+	return code, answer.Data
+}
+
+// book reads the order book and checks that it is not crossed.
+func (x *exchange) book() protocol.OrderBookResponse {
+	x.t.Helper()
+	code, body := x.send("GET", "/exchanges/1/protocol/listings/1/orderbook", "X-API-Key", x.bank.APIKey, "")
+	var answer struct{ Data protocol.OrderBookResponse }
+	if err := json.Unmarshal([]byte(body), &answer); err != nil || code != http.StatusOK {
+		x.t.Fatalf("order book: %d %s", code, body)
+	}
+	b := answer.Data
+	if len(b.Bids) > 0 && len(b.Asks) > 0 && b.Bids[0].Price.GreaterThanOrEqual(b.Asks[0].Price) {
+		x.t.Errorf("the book is crossed: bid %s, ask %s", b.Bids[0].Price, b.Asks[0].Price)
+	}
+	return b
+}

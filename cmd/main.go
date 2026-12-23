@@ -16,7 +16,6 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
-	"github.com/market-simulator/internal/cache"
 	"github.com/market-simulator/internal/config"
 	"github.com/market-simulator/internal/handler"
 	"github.com/market-simulator/internal/influx"
@@ -97,30 +96,18 @@ func main() {
 	// Matching engine
 	engine := orderbook.NewEngine(db, obRepo, tradeRepo, listingRepo, agentRepo)
 
-	// Connect InfluxDB (graceful degradation)
-	var influxClient *influx.Client
-	influxClient = influx.NewClient(cfg.InfluxURL, cfg.InfluxToken, cfg.InfluxOrg, cfg.InfluxBucket)
+	// InfluxDB connects on first use; without it only price history is missing
+	influxClient := influx.NewClient(cfg.InfluxURL, cfg.InfluxToken, cfg.InfluxOrg, cfg.InfluxBucket)
 	log.Println("InfluxDB client initialized")
 
-	// Connect Redis (graceful degradation)
-	var redisCache *cache.RedisCache
-	redisCache, err = cache.NewRedisCache(cfg.RedisAddr, "", 0)
-	if err != nil {
-		log.Printf("WARNING: Redis unavailable, running without cache: %v", err)
-		redisCache = nil
-	} else {
-		log.Println("connected to Redis")
-	}
-	_ = redisCache // will be used by listing service and simulation loop
-
 	// Services
-	exchangeSvc := service.NewExchangeService(exchangeRepo, listingRepo)
+	exchangeSvc := service.NewExchangeService(exchangeRepo)
 	securitySvc := service.NewSecurityService(stockRepo, futuresRepo, forexRepo, optionRepo, listingRepo)
 	listingSvc := service.NewListingService(listingRepo, stockRepo, futuresRepo, forexRepo, optionRepo, exchangeRepo)
 	resTTL := time.Duration(cfg.ReservationTTLSeconds) * time.Second
 	marketSvc := service.NewMarketService(engine, db, obRepo, resRepo, bankOrderRepo, resTTL)
 	dailyPriceRepo := repository.NewListingDailyPriceRepository(db)
-	historySvc := service.NewHistoryService(influxClient, dailyPriceRepo)
+	historySvc := service.NewHistoryService(influxClient)
 	settingRepo := repository.NewSystemSettingRepository(db)
 	adminSvc := service.NewAdminService(db, settingRepo, agentRepo)
 	// The admin API can change this later; the environment sets the first value.
@@ -192,7 +179,7 @@ func main() {
 			log.Printf("seeded %d stocks", stockCount)
 		}
 
-		futuresCount, err := seed.SeedFutures(db, cfg.SeedFuturesCount)
+		futuresCount, err := seed.SeedFutures(db)
 		if err != nil {
 			log.Printf("WARNING: futures seeding: %v", err)
 		} else {
@@ -227,7 +214,7 @@ func main() {
 			log.Printf("seeded %d agents", agentCount)
 		}
 
-		if err := seed.SeedOrderBooks(db, engine); err != nil {
+		if err := seed.SeedOrderBooks(db); err != nil {
 			log.Printf("WARNING: order book seeding: %v", err)
 		} else {
 			log.Println("order book seeded")
@@ -272,11 +259,6 @@ func main() {
 		log.Fatalf("forced shutdown: %v", err)
 	}
 
-	if influxClient != nil {
-		influxClient.Close()
-	}
-	if redisCache != nil {
-		redisCache.Close()
-	}
+	influxClient.Close()
 	log.Println("server stopped")
 }

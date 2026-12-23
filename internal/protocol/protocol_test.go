@@ -53,7 +53,7 @@ func newExchange(t *testing.T) *exchange {
 
 	engine := orderbook.NewEngine(db, ob, repository.NewTradeRepository(db), listingRepo, agentRepo)
 	marketSvc := service.NewMarketService(engine, db, ob, repository.NewReservationRepository(db), repository.NewBankOrderRepository(db), time.Minute)
-	historySvc := service.NewHistoryService(nil, repository.NewListingDailyPriceRepository(db))
+	historySvc := service.NewHistoryService(nil)
 	listingSvc := service.NewListingService(listingRepo, stockRepo, futuresRepo, forexRepo, optionRepo, exchangeRepo)
 	manager := protocol.NewWSManager()
 	engine.OnTrade(protocol.NewTradeFeed(db, manager).Publish)
@@ -61,7 +61,7 @@ func newExchange(t *testing.T) *exchange {
 	provider := protocol.NewProviderHandler(listingRepo, stockRepo, futuresRepo, forexRepo, optionRepo, exchangeRepo, ob, historySvc, marketSvc, bankRepo, extRepo, settlements)
 
 	router := handler.SetupRouter(handler.NewBankHandler(bankRepo),
-		handler.NewExchangeHandler(service.NewExchangeService(exchangeRepo, listingRepo), listingSvc),
+		handler.NewExchangeHandler(service.NewExchangeService(exchangeRepo), listingSvc),
 		handler.NewSecurityHandler(service.NewSecurityService(stockRepo, futuresRepo, forexRepo, optionRepo, listingRepo)),
 		handler.NewListingHandler(listingSvc), handler.NewHistoryHandler(historySvc),
 		handler.NewAdminHandler(service.NewAdminService(db, repository.NewSystemSettingRepository(db), agentRepo)),

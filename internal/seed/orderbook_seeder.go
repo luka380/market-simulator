@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/market-simulator/internal/model"
-	"github.com/market-simulator/internal/orderbook"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
@@ -26,12 +25,11 @@ type holdingLockEntry struct {
 // limit orders directly into the DB. It must be called AFTER agents and listings
 // are seeded.
 //
-// The engine parameter is accepted for API compatibility / future use but is NOT
-// called during seeding — we insert OrderBookEntry records directly so that orders
-// rest on the book rather than immediately matching.
+// Entries are inserted directly, not through the engine, so that they rest on the
+// book rather than immediately matching.
 //
 // Uses a deterministic RNG (seed 99) for reproducible results.
-func SeedOrderBooks(db *gorm.DB, _ *orderbook.Engine) error {
+func SeedOrderBooks(db *gorm.DB) error {
 	// Skip if order book entries already exist.
 	var count int64
 	if err := db.Model(&model.OrderBookEntry{}).Count(&count).Error; err != nil {

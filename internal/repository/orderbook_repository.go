@@ -1,8 +1,6 @@
 package repository
 
 import (
-	"time"
-
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 
@@ -19,10 +17,6 @@ func NewOrderBookRepository(db *gorm.DB) *OrderBookRepository {
 
 func (r *OrderBookRepository) Create(entry *model.OrderBookEntry) error {
 	return r.db.Create(entry).Error
-}
-
-func (r *OrderBookRepository) CreateInTx(tx *gorm.DB, entry *model.OrderBookEntry) error {
-	return tx.Create(entry).Error
 }
 
 func (r *OrderBookRepository) GetByID(id uint64) (*model.OrderBookEntry, error) {
@@ -89,11 +83,4 @@ func (r *OrderBookRepository) BestAsk(listingID uint64) (*decimal.Decimal, error
 		return nil, err
 	}
 	return entry.Price, nil
-}
-
-// GetReservedExpired returns entries with expired reservations
-func (r *OrderBookRepository) GetReservedExpired() ([]model.OrderBookEntry, error) {
-	var entries []model.OrderBookEntry
-	err := r.db.Where("status = 'reserved' AND reserved_until < ?", time.Now()).Find(&entries).Error
-	return entries, err
 }

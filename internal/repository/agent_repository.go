@@ -31,16 +31,6 @@ func (r *AgentRepository) ListAll() ([]model.SimAgent, error) {
 	return agents, err
 }
 
-func (r *AgentRepository) ListByArchetype(archetype string) ([]model.SimAgent, error) {
-	var agents []model.SimAgent
-	err := r.db.Where("archetype = ?", archetype).Find(&agents).Error
-	return agents, err
-}
-
-func (r *AgentRepository) UpdateCash(id uint64, newBalance decimal.Decimal) error {
-	return r.db.Model(&model.SimAgent{}).Where("id = ?", id).Update("cash_balance", newBalance).Error
-}
-
 func (r *AgentRepository) Count() (int64, error) {
 	var count int64
 	err := r.db.Model(&model.SimAgent{}).Count(&count).Error

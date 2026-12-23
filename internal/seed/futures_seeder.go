@@ -2,7 +2,6 @@ package seed
 
 import (
 	"fmt"
-	"math/rand"
 	"time"
 
 	"github.com/market-simulator/internal/model"
@@ -57,11 +56,8 @@ var monthLetter = map[int]string{
 
 // SeedFutures upserts futures contracts into the database.
 // It generates 2 contracts per commodity (settlement months 3 and 9 months from now).
-// count is unused but kept for API consistency with other seeders.
 // Returns the number of contracts seeded and any error.
-func SeedFutures(db *gorm.DB, count int) (int, error) {
-	_ = rand.New(rand.NewSource(43)) // deterministic seed, kept for API consistency
-
+func SeedFutures(db *gorm.DB) (int, error) {
 	futuresRepo := repository.NewFuturesRepository(db)
 	exchangeRepo := repository.NewExchangeRepository(db)
 

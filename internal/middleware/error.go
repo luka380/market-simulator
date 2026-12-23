@@ -6,10 +6,6 @@ func ApiError(c *gin.Context, status int, code, message string) {
 	c.JSON(status, gin.H{"error": gin.H{"code": code, "message": message}})
 }
 
-func ApiErrorWithDetails(c *gin.Context, status int, code, message string, details interface{}) {
-	c.JSON(status, gin.H{"error": gin.H{"code": code, "message": message, "details": details}})
-}
-
 func ApiSuccess(c *gin.Context, data interface{}) {
 	c.JSON(200, gin.H{"data": data})
 }

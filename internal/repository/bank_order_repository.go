@@ -24,10 +24,6 @@ func (r *BankOrderRepository) Create(order *model.BankOrder) error {
 	return r.db.Create(order).Error
 }
 
-func (r *BankOrderRepository) CreateInTx(tx *gorm.DB, order *model.BankOrder) error {
-	return tx.Create(order).Error
-}
-
 func (r *BankOrderRepository) GetByID(id uint64) (*model.BankOrder, error) {
 	var order model.BankOrder
 	err := r.db.First(&order, id).Error
@@ -68,14 +64,6 @@ func (r *BankOrderRepository) ListByBank(bankID uint64, filters BankOrderFilters
 
 func (r *BankOrderRepository) Update(order *model.BankOrder) error {
 	return SaveVersioned(r.db, order)
-}
-
-func (r *BankOrderRepository) CreateFill(fill *model.BankOrderFill) error {
-	return r.db.Create(fill).Error
-}
-
-func (r *BankOrderRepository) CreateFillInTx(tx *gorm.DB, fill *model.BankOrderFill) error {
-	return tx.Create(fill).Error
 }
 
 func (r *BankOrderRepository) GetFillsByOrder(orderID uint64) ([]model.BankOrderFill, error) {

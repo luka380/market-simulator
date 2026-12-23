@@ -29,12 +29,6 @@ func (r *ProtocolSettlementRepository) GetByReservationID(resID uint64) (*model.
 	return &s, err
 }
 
-func (r *ProtocolSettlementRepository) GetByOrderID(orderID uint64) (*model.ProtocolSettlement, error) {
-	var s model.ProtocolSettlement
-	err := r.db.Where("order_id = ?", orderID).First(&s).Error
-	return &s, err
-}
-
 func (r *ProtocolSettlementRepository) UpdateStatus(id uint64, status string) error {
 	return r.db.Model(&model.ProtocolSettlement{}).Where("id = ?", id).Update("status", status).Error
 }
@@ -44,10 +38,4 @@ func (r *ProtocolSettlementRepository) UpdateStatus(id uint64, status string) er
 func (r *ProtocolSettlementRepository) Transition(id uint64, from []string, to string) (bool, error) {
 	result := r.db.Model(&model.ProtocolSettlement{}).Where("id = ? AND status IN ?", id, from).Update("status", to)
 	return result.RowsAffected == 1, result.Error
-}
-
-func (r *ProtocolSettlementRepository) ListPending() ([]model.ProtocolSettlement, error) {
-	var settlements []model.ProtocolSettlement
-	err := r.db.Where("status IN ('pending','confirming','stock_delivered')").Find(&settlements).Error
-	return settlements, err
 }

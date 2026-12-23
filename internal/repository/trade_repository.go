@@ -17,10 +17,6 @@ func (r *TradeRepository) Create(trade *model.Trade) error {
 	return r.db.Create(trade).Error
 }
 
-func (r *TradeRepository) CreateInTx(tx *gorm.DB, trade *model.Trade) error {
-	return tx.Create(trade).Error
-}
-
 func (r *TradeRepository) GetByID(id uint64) (*model.Trade, error) {
 	var trade model.Trade
 	err := r.db.First(&trade, id).Error
@@ -33,11 +29,5 @@ func (r *TradeRepository) ListByListing(listingID uint64, limit int) ([]model.Tr
 		Order("executed_at DESC").
 		Limit(limit).
 		Find(&trades).Error
-	return trades, err
-}
-
-func (r *TradeRepository) ListRecent(limit int) ([]model.Trade, error) {
-	var trades []model.Trade
-	err := r.db.Order("executed_at DESC").Limit(limit).Find(&trades).Error
 	return trades, err
 }

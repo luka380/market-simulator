@@ -234,23 +234,6 @@ var stockDefs = []stockDef{
 	{Ticker: "WRLS", Name: "WirelessGrid", Sector: "Utilities"},
 }
 
-// sectorPriceRange defines the [min, max] price range in USD for each sector.
-type priceRange struct {
-	min float64
-	max float64
-}
-
-var sectorPriceRanges = map[string]priceRange{
-	"Technology": {20, 500},
-	"Energy":     {15, 200},
-	"Finance":    {30, 300},
-	"Healthcare": {10, 400},
-	"Consumer":   {5, 150},
-	"Industrial": {20, 250},
-	"Materials":  {10, 100},
-	"Utilities":  {15, 80},
-}
-
 // SeedStocks upserts stocks into the database.
 // count limits how many stocks to seed; pass 0 or negative to seed all.
 // Uses deterministic rand (seed 42) so re-runs produce identical results.
@@ -268,8 +251,7 @@ func SeedStocks(db *gorm.DB, count int) (int, error) {
 
 	seeded := 0
 	for _, def := range defs {
-		pr := sectorPriceRanges[def.Sector]
-		_ = pr.min + rng.Float64()*(pr.max-pr.min)
+		rng.Float64() // unused draw; keeps the seeded values the same as before
 
 		outstandingShares := int64(1_000_000) + rng.Int63n(9_999_000_000)
 		dividendYield := decimal.NewFromFloat(rng.Float64() * 0.08).Round(6)

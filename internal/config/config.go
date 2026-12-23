@@ -20,7 +20,6 @@ type Config struct {
 	InfluxOrg    string
 	InfluxBucket string
 
-	RedisAddr string
 
 	HTTPPort string
 
@@ -29,10 +28,9 @@ type Config struct {
 	ExchangeHoursEnabled  bool
 	AgentOrderTTLSeconds  int
 
-	SeedStockCount   int
-	SeedFuturesCount int
-	SeedAgentCount   int
-	SeedHistoryDays  int
+	SeedStockCount  int
+	SeedAgentCount  int
+	SeedHistoryDays int
 
 	SelfBaseURL string
 }
@@ -52,7 +50,6 @@ func Load() *Config {
 		InfluxOrg:    envOrDefault("INFLUX_ORG", "market-sim"),
 		InfluxBucket: envOrDefault("INFLUX_BUCKET", "market-data"),
 
-		RedisAddr: envOrDefault("REDIS_ADDR", "localhost:6379"),
 		HTTPPort:  envOrDefault("HTTP_PORT", "8080"),
 
 		SimulationTickSeconds: envOrDefaultInt("SIMULATION_TICK_SECONDS", 15),
@@ -60,10 +57,9 @@ func Load() *Config {
 		ExchangeHoursEnabled:  envOrDefault("EXCHANGE_HOURS_ENABLED", "false") == "true",
 		AgentOrderTTLSeconds:  envOrDefaultInt("AGENT_ORDER_TTL_SECONDS", 300),
 
-		SeedStockCount:   envOrDefaultInt("SEED_STOCK_COUNT", 200),
-		SeedFuturesCount: envOrDefaultInt("SEED_FUTURES_COUNT", 30),
-		SeedAgentCount:   envOrDefaultInt("SEED_AGENT_COUNT", 100),
-		SeedHistoryDays:  envOrDefaultInt("SEED_HISTORY_DAYS", 30),
+		SeedStockCount:  envOrDefaultInt("SEED_STOCK_COUNT", 200),
+		SeedAgentCount:  envOrDefaultInt("SEED_AGENT_COUNT", 100),
+		SeedHistoryDays: envOrDefaultInt("SEED_HISTORY_DAYS", 30),
 
 		SelfBaseURL: envOrDefault("SELF_BASE_URL", "http://localhost:9090"),
 	}

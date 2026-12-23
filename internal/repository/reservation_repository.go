@@ -19,22 +19,10 @@ func (r *ReservationRepository) Create(res *model.Reservation) error {
 	return r.db.Create(res).Error
 }
 
-func (r *ReservationRepository) CreateInTx(tx *gorm.DB, res *model.Reservation) error {
-	return tx.Create(res).Error
-}
-
 func (r *ReservationRepository) GetByID(id uint64) (*model.Reservation, error) {
 	var res model.Reservation
 	err := r.db.First(&res, id).Error
 	return &res, err
-}
-
-func (r *ReservationRepository) CreateMatch(match *model.ReservationMatch) error {
-	return r.db.Create(match).Error
-}
-
-func (r *ReservationRepository) CreateMatchInTx(tx *gorm.DB, match *model.ReservationMatch) error {
-	return tx.Create(match).Error
 }
 
 func (r *ReservationRepository) GetMatchesByReservation(resID uint64) ([]model.ReservationMatch, error) {

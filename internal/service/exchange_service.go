@@ -6,12 +6,11 @@ import (
 )
 
 type ExchangeService struct {
-	repo        *repository.ExchangeRepository
-	listingRepo *repository.ListingRepository
+	repo *repository.ExchangeRepository
 }
 
-func NewExchangeService(repo *repository.ExchangeRepository, listingRepo *repository.ListingRepository) *ExchangeService {
-	return &ExchangeService{repo: repo, listingRepo: listingRepo}
+func NewExchangeService(repo *repository.ExchangeRepository) *ExchangeService {
+	return &ExchangeService{repo: repo}
 }
 
 func (s *ExchangeService) ListAll() ([]model.StockExchange, error) {
@@ -20,12 +19,4 @@ func (s *ExchangeService) ListAll() ([]model.StockExchange, error) {
 
 func (s *ExchangeService) GetByID(id uint64) (*model.StockExchange, error) {
 	return s.repo.GetByID(id)
-}
-
-func (s *ExchangeService) ListListingsByExchange(exchangeID uint64, securityType string, page, perPage int) ([]model.Listing, int64, error) {
-	filters := repository.ListingFilters{
-		ExchangeID:   exchangeID,
-		SecurityType: securityType,
-	}
-	return s.listingRepo.ListPaginated(page, perPage, filters)
 }

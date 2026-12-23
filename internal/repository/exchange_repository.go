@@ -21,12 +21,6 @@ func (r *ExchangeRepository) Upsert(exchange *model.StockExchange) error {
 	}).Create(exchange).Error
 }
 
-func (r *ExchangeRepository) FindByAcronym(acronym string) (*model.StockExchange, error) {
-	var exchange model.StockExchange
-	err := r.db.Where("acronym = ?", acronym).First(&exchange).Error
-	return &exchange, err
-}
-
 func (r *ExchangeRepository) FindByMIC(mic string) (*model.StockExchange, error) {
 	var exchange model.StockExchange
 	err := r.db.Where("mic_code = ?", mic).First(&exchange).Error

@@ -11,23 +11,6 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// sectorMidprice maps each sector to the midpoint of its price range.
-// Midpoints are derived from sectorPriceRanges: (min+max)/2.
-// Technology: (20+500)/2=260, Energy: (15+200)/2=107.5≈107,
-// Finance: (30+300)/2=165, Healthcare: (10+400)/2=205,
-// Consumer: (5+150)/2=77.5≈77, Industrial: (20+250)/2=135,
-// Materials: (10+100)/2=55, Utilities: (15+80)/2=47.5≈47.
-var sectorMidprice = map[string]float64{
-	"Technology": 260.0,
-	"Energy":     107.0,
-	"Finance":    165.0,
-	"Healthcare": 205.0,
-	"Consumer":   77.0,
-	"Industrial": 135.0,
-	"Materials":  55.0,
-	"Utilities":  47.0,
-}
-
 // SeedOptions generates and upserts options for the first maxStocks stocks (by DB insertion order).
 // For each stock it generates 11 settlement dates × 11 strike prices × 2 option types = 242 options.
 // With the default maxStocks=50 that is ~12,100 options total.
@@ -85,7 +68,7 @@ func SeedOptions(db *gorm.DB, maxStocks int) (int, error) {
 	}
 
 	for _, stock := range stocks {
-		stockPrice := sectorMidprice[stock.Sector]
+		stockPrice := sectorMidPrices[stock.Sector]
 		if stockPrice == 0 {
 			stockPrice = 100.0 // fallback for unknown sectors
 		}

@@ -25,18 +25,12 @@ services:
     ports: ["8086:8086"]
     volumes: [influxdata:/var/lib/influxdb2]
 
-  redis:
-    image: redis:7-alpine
-    ports: ["6380:6379"]
-
   simulator:
     build: .
     depends_on:
       postgres:
         condition: service_healthy
       influxdb:
-        condition: service_started
-      redis:
         condition: service_started
     ports: ["9090:8080"]
     environment:
@@ -49,7 +43,6 @@ services:
       INFLUX_TOKEN: REMOVED_INFLUX_TOKEN
       INFLUX_ORG: market-sim
       INFLUX_BUCKET: market-data
-      REDIS_ADDR: redis:6379
       HTTP_PORT: 8080
       SIMULATION_TICK_SECONDS: 15
       EXCHANGE_HOURS_ENABLED: "false"

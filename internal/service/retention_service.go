@@ -15,6 +15,10 @@ import (
 // orders, and nobody asks for them: only their owner could see them.
 const keepUnfilled = time.Hour
 
+// keepAgentTrades is how long trades between agents and their finished orders are
+// kept, unless the retention time is shorter. The price history has what happened.
+const keepAgentTrades = 24 * time.Hour
+
 // deleteBatch limits how many rows one statement deletes, so that trading never
 // waits long for it.
 const deleteBatch = 2000
@@ -43,9 +47,12 @@ func (s *RetentionService) Start(ctx context.Context) {
 	for {
 		deleted, err := s.DeleteUnfilled(ctx, time.Now().Add(-keepUnfilled))
 		if err == nil && s.keep > 0 {
-			var old int64
-			old, err = s.DeleteBefore(ctx, time.Now().Add(-s.keep))
-			deleted += old
+			var trades, old int64
+			trades, err = s.DeleteAgentTrades(ctx, time.Now().Add(-min(s.keep, keepAgentTrades)))
+			if err == nil {
+				old, err = s.DeleteBefore(ctx, time.Now().Add(-s.keep))
+			}
+			deleted += trades + old
 		}
 		if err != nil {
 			log.Printf("WARN: retention: %v", err)
@@ -122,6 +129,32 @@ func (s *RetentionService) DeleteUnfilled(ctx context.Context, cutoff time.Time)
 			Where("NOT EXISTS (?)", db.Model(&model.ReservationMatch{}).Select("1").Where("order_book_entry_id = order_book_entries.id")),
 		table: &model.OrderBookEntry{},
 	}})
+}
+
+// DeleteAgentTrades deletes the trades in which no bank took part, and then the
+// finished orders of agents to which nothing refers.
+func (s *RetentionService) DeleteAgentTrades(ctx context.Context, cutoff time.Time) (int64, error) {
+	cutoff = cutoff.UTC()
+	db := s.db.WithContext(ctx)
+	exists := func(table any, condition string) *gorm.DB { return db.Model(table).Select("1").Where(condition) }
+	return s.delete(db, []step{
+		{
+			// A trade of a reservation names the agent's order on both sides.
+			old: db.Model(&model.Trade{}).
+				Where("executed_at < ? AND buy_entry_id <> sell_entry_id AND settlement_group = 0 AND reversal_of IS NULL", cutoff).
+				Where("NOT EXISTS (?)", exists(&model.BankOrderFill{}, "trade_id = trades.id")).
+				Where("NOT EXISTS (?)", exists(&model.OrderBookEntry{}, "id IN (trades.buy_entry_id, trades.sell_entry_id) AND agent_id IS NULL")),
+			table: &model.Trade{},
+		},
+		{
+			old: db.Model(&model.OrderBookEntry{}).
+				Where("agent_id IS NOT NULL AND status NOT IN ('active','reserved') AND created_at < ?", cutoff).
+				Where("NOT EXISTS (?)", exists(&model.Trade{}, "buy_entry_id = order_book_entries.id")).
+				Where("NOT EXISTS (?)", exists(&model.Trade{}, "sell_entry_id = order_book_entries.id")).
+				Where("NOT EXISTS (?)", exists(&model.ReservationMatch{}, "order_book_entry_id = order_book_entries.id")),
+			table: &model.OrderBookEntry{},
+		},
+	})
 }
 
 // step deletes the rows of a table that a query selects, after their children.

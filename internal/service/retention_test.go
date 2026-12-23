@@ -167,6 +167,44 @@ func TestUnfilledOrdersOfAgentsAreDeletedSoon(t *testing.T) {
 	}
 }
 
+// What agents did among themselves goes after a day, what a bank took part in stays
+// for the whole retention time.
+func TestTradesBetweenAgentsAreDeletedAfterADay(t *testing.T) {
+	m := newMarket(t, time.Minute)
+	seller, buyer := testutil.Agent(t, m.db, "0", m.listing.ID, 100), testutil.Agent(t, m.db, "10000", m.listing.ID, 0)
+	m.quote(seller.ID, "ask", "100", 3)
+	m.quote(buyer.ID, "bid", "100", 3) // both are filled
+	open := m.quote(seller.ID, "ask", "101", 9)
+	m.quote(buyer.ID, "bid", "101", 1) // filled by one that still waits
+	order := m.buy("101", 2)
+	if err := m.confirm(m.bank.ID, m.reserve("buy", 4).ReservationID); err != nil {
+		t.Fatal(err)
+	}
+	if n := m.count(&model.Trade{}); n != 4 {
+		t.Fatalf("%d trades, want 4", n)
+	}
+	keeper := service.NewRetentionService(m.db, 30*24*time.Hour)
+	clean := func(want int64) {
+		t.Helper()
+		if n, err := keeper.DeleteAgentTrades(context.Background(), time.Now().Add(-24*time.Hour)); err != nil || n != want {
+			t.Errorf("deleted %d, %v; want %d", n, err, want)
+		}
+	}
+	clean(0)
+	m.age(25 * time.Hour)
+	seen := testutil.LoadAgent(t, m.db, buyer.ID)
+	clean(5) // two trades, and the three orders that they filled
+	testutil.LoadEntry(t, m.db, open)
+	if n := m.count(&model.Trade{}); n != 2 {
+		t.Errorf("%d trades left, want the two of the bank", n)
+	}
+	if got, err := m.svc.GetOrder(m.bank.ID, order); err != nil || len(got.Fills) != 1 {
+		t.Errorf("the order of the bank: %+v, %v", got, err)
+	}
+	m.wantAgent(buyer.ID, seen.CashBalance.String(), "0", 4, 0)
+	clean(0)
+}
+
 func TestRetentionWaitsForAReversal(t *testing.T) {
 	m := newMarket(t, time.Minute)
 	seller := testutil.Agent(t, m.db, "0", m.listing.ID, 5)

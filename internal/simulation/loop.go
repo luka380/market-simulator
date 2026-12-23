@@ -399,7 +399,11 @@ func (s *SimulationLoop) recordPrices(now time.Time) {
 		return
 	}
 	for _, listing := range listings {
-		ticks := append(s.priceTicks[listing.ID], listing.Price)
+		ticks, price := s.priceTicks[listing.ID], listing.Price
+		if n := len(ticks); n > 0 && ticks[n-1].Equal(price) {
+			price = ticks[n-1] // shares its digits; most prices stay the same
+		}
+		ticks = append(ticks, price)
 		if len(ticks) > maxPriceTicks {
 			ticks = ticks[len(ticks)-maxPriceTicks:]
 		}

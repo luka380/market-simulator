@@ -4,7 +4,7 @@
 // The database stays the only source of truth. Everything is deleted here as
 // soon as it changes and expires after a short time anyway. Without Redis, or
 // while it does not answer, every lookup misses and the service reads the
-// database as before.
+// database itself.
 package cache
 
 import (

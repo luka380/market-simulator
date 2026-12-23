@@ -180,6 +180,9 @@ func main() {
 	defer cancel()
 	go marketSvc.StartExpiryLoop(ctx)
 	go settlementExecutor.StartTimeoutLoop(ctx)
+	if cfg.RetentionDays > 0 {
+		go service.NewRetentionService(db, time.Duration(cfg.RetentionDays)*24*time.Hour).Start(ctx)
+	}
 
 	// Run seeding in background goroutine
 	go func() {

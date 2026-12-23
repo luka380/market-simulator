@@ -43,6 +43,10 @@ type Config struct {
 	SeedAgentCount  int
 	SeedHistoryDays int
 
+	// RetentionDays is how long finished orders, reservations and trades are kept.
+	// Zero keeps them for ever.
+	RetentionDays int
+
 	SelfBaseURL string
 
 	// AllowPrivateCallbacks permits calls to private and loopback addresses.
@@ -84,6 +88,7 @@ func Load() (*Config, error) {
 		SeedStockCount:  r.positive("SEED_STOCK_COUNT", 200),
 		SeedAgentCount:  r.positive("SEED_AGENT_COUNT", 100),
 		SeedHistoryDays: r.positive("SEED_HISTORY_DAYS", 30),
+		RetentionDays:   r.between("RETENTION_DAYS", 0, 36500, 30),
 
 		SelfBaseURL: r.text("SELF_BASE_URL", "http://localhost:9090"),
 

@@ -38,6 +38,7 @@ func TestInvalidValuesAreRejected(t *testing.T) {
 		"RATE_LIMIT_PER_MINUTE":      "0",
 		"SETTLEMENT_TIMEOUT_SECONDS": "14",
 		"MARKET_CLOCK_SPEED":         "86401",
+		"RETENTION_DAYS":             "-1",
 	} {
 		t.Run(key, func(t *testing.T) {
 			setSecrets(t)

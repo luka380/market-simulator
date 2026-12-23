@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/market-simulator/internal/model"
+	"github.com/market-simulator/internal/protocol"
 	"github.com/market-simulator/internal/testutil"
 )
 
@@ -130,5 +131,56 @@ func TestListingShowsItsTradingDay(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(body), &answer); err != nil || answer.Data.Open != "101" || answer.Data.PreviousClose != "99" {
 		t.Errorf("%s: %v", body, err)
+	}
+}
+
+func TestEverythingListedCanBeTraded(t *testing.T) {
+	x := newExchange(t)
+	ended := time.Now()
+	for i, security := range []struct {
+		kind  string
+		value any
+	}{
+		{"futures", &model.FuturesContract{ID: 5, Ticker: "CLJ26", ContractSize: 1, ExchangeID: 1, SettlementDate: ended}},
+		{"option", &model.Option{ID: 5, Ticker: "TST260601C100", StockID: 1, OptionType: "CALL", SettlementDate: ended}},
+		{"forex", &model.ForexPair{ID: 5, Ticker: "EURUSD", ExchangeID: 1}},
+		{"futures", &model.FuturesContract{ID: 6, Ticker: "OLD", ContractSize: 1, ExchangeID: 1, SettlementDate: ended}},
+	} {
+		listing := model.Listing{SecurityType: security.kind, SecurityID: 5, ExchangeID: 1, Price: testutil.Dec("10")}
+		if i == 3 {
+			listing.SecurityID, listing.ExpiredAt = 6, &ended
+		}
+		for _, row := range []any{security.value, &listing} {
+			if err := x.db.Create(row).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		x.listing = listing
+		if i < 3 {
+			x.quote("ask", "10", 5)
+		}
+	}
+	client := protocol.NewClient(local, x.url, x.bank.APIKey)
+	for _, ticker := range []string{"CLJ26", "TST260601C100", "EURUSD"} {
+		res, err := client.Reserve(ticker, "buy", 2)
+		if err != nil {
+			t.Errorf("reserve %s: %v", ticker, err)
+		} else if res.Ticker != ticker || !res.TotalCost.Equal(testutil.Dec("20")) {
+			t.Errorf("unexpected reservation: %+v", res)
+		} else if err := client.Cancel(res.ReservationID); err != nil {
+			t.Error(err)
+		}
+		order, err := client.PlaceOrder(protocol.OrderRequest{Ticker: ticker, Direction: "buy", OrderType: "market", Quantity: 3})
+		if err != nil || order.Status != "filled" || order.Ticker != ticker {
+			t.Errorf("order for %s: %+v, %v", ticker, order, err)
+		}
+	}
+	for _, ticker := range []string{"OLD", "NONE"} {
+		if _, err := client.Reserve(ticker, "buy", 1); err == nil {
+			t.Errorf("%s was reserved", ticker)
+		}
+	}
+	if got := x.status("GET", "/exchanges/1/protocol/stocks/CLJ26", "X-API-Key", x.bank.APIKey, ""); got != http.StatusNotFound {
+		t.Errorf("a future among the stocks: %d", got)
 	}
 }

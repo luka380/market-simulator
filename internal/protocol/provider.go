@@ -39,17 +39,13 @@ func respond(c *gin.Context, result any, problem *apiError) {
 	middleware.ApiSuccess(c, result)
 }
 
-// findStock returns a stock and its listing on an exchange.
-func (h *ProviderHandler) findStock(exchangeID uint64, ticker string) (*model.Stock, *model.Listing, *apiError) {
-	stock, err := h.stockRepo.FindByTicker(ticker)
+// tradable returns the listing that a ticker stands for on an exchange.
+func (h *ProviderHandler) tradable(exchangeID uint64, ticker string) (*model.Listing, *apiError) {
+	listing, err := h.listingRepo.FindByTicker(exchangeID, ticker)
 	if err != nil {
-		return nil, nil, notFound("stock not found")
+		return nil, notFound("nothing with this ticker is traded on this exchange")
 	}
-	listing, err := h.listingRepo.FindBySecurityAndExchange(stock.ID, "stock", exchangeID)
-	if err != nil {
-		return nil, nil, notFound("stock not listed on this exchange")
-	}
-	return stock, listing, nil
+	return listing, nil
 }
 
 func protocolStock(stock *model.Stock, l *model.Listing) ProtocolStock {
@@ -60,9 +56,16 @@ func protocolStock(stock *model.Stock, l *model.Listing) ProtocolStock {
 }
 
 func (h *ProviderHandler) stockOn(exchangeID uint64, ticker string) (*ProtocolStock, *apiError) {
-	stock, listing, problem := h.findStock(exchangeID, ticker)
+	listing, problem := h.tradable(exchangeID, ticker)
 	if problem != nil {
 		return nil, problem
+	}
+	if listing.SecurityType != "stock" {
+		return nil, notFound("not a stock, see the listings of this exchange")
+	}
+	stock, err := h.stockRepo.FindByTicker(ticker)
+	if err != nil {
+		return nil, notFound("stock not found")
 	}
 	result := protocolStock(stock, listing)
 	return &result, nil
@@ -170,7 +173,7 @@ func (h *ProviderHandler) reserve(bankID, exchangeID uint64, req ReserveRequest)
 	if req.Quantity <= 0 {
 		return nil, invalid("quantity must be positive")
 	}
-	_, listing, problem := h.findStock(exchangeID, req.Ticker)
+	listing, problem := h.tradable(exchangeID, req.Ticker)
 	if problem != nil {
 		return nil, problem
 	}
@@ -249,7 +252,7 @@ func (h *ProviderHandler) placeOrder(bankID, exchangeID uint64, req OrderRequest
 	if req.CallbackURL != "" && !IsHTTPURL(req.CallbackURL) {
 		return nil, invalid("callback_url must be an http or https address")
 	}
-	_, listing, problem := h.findStock(exchangeID, req.Ticker)
+	listing, problem := h.tradable(exchangeID, req.Ticker)
 	if problem != nil {
 		return nil, problem
 	}

@@ -195,7 +195,7 @@ Atomically matches against the order book and temporarily locks the matched entr
 
 | Field       | Type   | Required | Description                |
 |-------------|--------|----------|----------------------------|
-| `ticker`    | string | yes      | Stock ticker               |
+| `ticker`    | string | yes      | Ticker of any listing on this exchange: a stock, future, option or currency pair |
 | `direction` | string | yes      | `buy` or `sell`            |
 | `quantity`  | int    | yes      | Number of units (positive) |
 
@@ -332,7 +332,7 @@ POST /exchanges/:exchange_id/protocol/orders
 
 | Field          | Type    | Required                         | Description                              |
 |----------------|---------|----------------------------------|------------------------------------------|
-| `ticker`       | string  | yes                              | Stock ticker                             |
+| `ticker`       | string  | yes                              | Ticker of any listing on this exchange   |
 | `direction`    | string  | yes                              | `buy` or `sell`                          |
 | `order_type`   | string  | yes                              | `market`, `limit`, `stop`, `stop_limit`  |
 | `quantity`     | int     | yes                              | Number of units (positive)               |
@@ -392,7 +392,7 @@ Cancels what is not filled yet. Earlier fills stay valid.
 
 ### 3.4 Settlement Messages
 
-Stock and money change hands in two messages. They are the same in both directions: the provider sends them to the `callback_url` of the client, and the client sends them to the provider. With the `callback_url` `https://my-exchange.example.com/protocol`, the stock arrives at `https://my-exchange.example.com/protocol/receive-stock`.
+Stock and money change hands in two messages. "Stock" stands for the units of any security here. The messages are the same in both directions: the provider sends them to the `callback_url` of the client, and the client sends them to the provider. With the `callback_url` `https://my-exchange.example.com/protocol`, the stock arrives at `https://my-exchange.example.com/protocol/receive-stock`.
 
 Every message names the `reservation_id` or `order_id` it belongs to. An order can have several fills, and each is settled on its own. The provider numbers them with `settlement_id`. A client that answers for an order should repeat that number; without it, the oldest open settlement of the order with a matching amount is meant.
 

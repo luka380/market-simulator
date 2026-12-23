@@ -1,11 +1,12 @@
 package repository
 
 import (
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
 	"github.com/market-simulator/internal/model"
 )
@@ -31,22 +32,21 @@ func NewListingRepository(db *gorm.DB) *ListingRepository {
 	return &ListingRepository{db: db}
 }
 
-func (r *ListingRepository) Upsert(listing *model.Listing) error {
-	return r.db.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "security_id"}, {Name: "security_type"}, {Name: "exchange_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"price", "high", "low", "change", "volume", "last_refresh"}),
-	}).Create(listing).Error
-}
-
 func (r *ListingRepository) GetByID(id uint64) (*model.Listing, error) {
 	var listing model.Listing
 	err := r.db.First(&listing, id).Error
 	return &listing, err
 }
 
-func (r *ListingRepository) FindBySecurityAndExchange(secID uint64, secType string, exchID uint64) (*model.Listing, error) {
+// FindByTicker returns what is traded under a ticker on an exchange, whatever
+// type of security it is.
+func (r *ListingRepository) FindByTicker(exchangeID uint64, ticker string) (*model.Listing, error) {
+	named := r.db.Where("1 = 0")
+	for _, kind := range slices.Sorted(maps.Keys(securityTables)) {
+		named = named.Or("security_type = ? AND security_id IN (?)", kind, r.db.Table(securityTables[kind]).Select("id").Where("ticker = ?", ticker))
+	}
 	var listing model.Listing
-	err := r.db.Where("security_id = ? AND security_type = ? AND exchange_id = ?", secID, secType, exchID).First(&listing).Error
+	err := r.db.Where(notExpired).Where("exchange_id = ?", exchangeID).Where(named).First(&listing).Error
 	return &listing, err
 }
 

@@ -16,6 +16,16 @@ X-API-Key: <api_key>
 
 API keys are obtained through the bank registration endpoint and follow the format `ms_` followed by 64 hex characters.
 
+Admin endpoints (`/api/admin/...`) need the operator's key instead, the value of `ADMIN_API_KEY`. A bank key is not accepted there:
+
+```
+X-Admin-Key: <admin_api_key>
+```
+
+## Limits
+
+`per_page` is capped at 500 and a request body at 1 MB.
+
 ## Response Format
 
 **Success:**
@@ -241,7 +251,7 @@ Registers an external exchange from a bank. A protocol key is auto-generated.
 POST /api/admin/exchanges/add-external
 ```
 
-**Auth:** Required
+**Auth:** `X-Admin-Key`
 
 Manually registers an external exchange (admin use). A protocol key can be supplied or auto-generated.
 
@@ -260,9 +270,10 @@ Manually registers an external exchange (admin use). A protocol key can be suppl
 
 ```
 DELETE /api/exchanges/external/:id
+DELETE /api/admin/exchanges/external/:id
 ```
 
-**Auth:** Required
+**Auth:** Required. A bank can deactivate only exchanges that it registered; the admin route (`X-Admin-Key`) works for all of them.
 
 | Parameter | Type | In   | Description          |
 |-----------|------|------|----------------------|
@@ -608,249 +619,6 @@ Returns OHLCV candle data from InfluxDB.
 
 ---
 
-## Reservations
-
-The reservation system provides a two-step trading flow: reserve order book entries, then confirm or cancel.
-
-### Create Reservation
-
-```
-POST /api/market/reserve
-```
-
-**Auth:** Required
-
-**Request Body:**
-```json
-{
-  "listing_id": 1,
-  "direction": "buy",
-  "quantity": 100
-}
-```
-
-| Field        | Type   | Required | Description                |
-|--------------|--------|----------|----------------------------|
-| `listing_id` | uint   | yes      | Listing to trade           |
-| `direction`  | string | yes      | `buy` or `sell`            |
-| `quantity`   | int    | yes      | Number of units (positive) |
-
-**Response:**
-```json
-{
-  "data": {
-    "reservation_id": 1,
-    "direction": "buy",
-    "total_quantity": 100,
-    "total_price": "17550.00",
-    "expires_at": "2026-01-15T10:05:00Z",
-    "matches": [
-      {
-        "entry_id": 42,
-        "price": "175.50",
-        "quantity": 100
-      }
-    ],
-    "securities_delta": "+100",
-    "cost_delta": "-17550.00"
-  }
-}
-```
-
-### Confirm Reservation
-
-```
-POST /api/market/reserve/:id/confirm
-```
-
-**Auth:** Required
-
-| Parameter | Type | In   | Description    |
-|-----------|------|------|----------------|
-| `id`      | uint | path | Reservation ID |
-
-**Response:**
-```json
-{
-  "data": {
-    "status": "confirmed"
-  }
-}
-```
-
-### Cancel Reservation
-
-```
-POST /api/market/reserve/:id/cancel
-```
-
-**Auth:** Required
-
-| Parameter | Type | In   | Description    |
-|-----------|------|------|----------------|
-| `id`      | uint | path | Reservation ID |
-
-**Response:**
-```json
-{
-  "data": {
-    "status": "cancelled"
-  }
-}
-```
-
-### Get Reservation
-
-```
-GET /api/market/reserve/:id
-```
-
-**Auth:** Required
-
-| Parameter | Type | In   | Description    |
-|-----------|------|------|----------------|
-| `id`      | uint | path | Reservation ID |
-
-**Response:**
-```json
-{
-  "data": {
-    "reservation": {
-      "id": 1,
-      "bank_id": 1,
-      "listing_id": 1,
-      "direction": "buy",
-      "total_quantity": 100,
-      "total_price": "17550.00",
-      "status": "pending",
-      "expires_at": "2026-01-15T10:05:00Z",
-      "created_at": "2026-01-15T10:00:00Z"
-    },
-    "matches": [
-      {
-        "entry_id": 42,
-        "price": "175.50",
-        "quantity": 100
-      }
-    ]
-  }
-}
-```
-
----
-
-## Orders
-
-### Place Order
-
-```
-POST /api/market/orders
-```
-
-**Auth:** Required  
-**Status:** `201 Created`
-
-**Request Body:**
-```json
-{
-  "listing_id": 1,
-  "direction": "buy",
-  "order_type": "limit",
-  "quantity": 50,
-  "limit_value": "175.00",
-  "stop_value": null,
-  "all_or_none": false
-}
-```
-
-| Field         | Type    | Required                         | Description                    |
-|---------------|---------|----------------------------------|--------------------------------|
-| `listing_id`  | uint    | yes                              | Listing to trade               |
-| `direction`   | string  | yes                              | `buy` or `sell`                |
-| `order_type`  | string  | yes                              | `market`, `limit`, `stop`, `stop_limit` |
-| `quantity`    | int     | yes                              | Number of units (positive)     |
-| `limit_value` | decimal | yes for `limit`, `stop_limit`    | Limit price                    |
-| `stop_value`  | decimal | yes for `stop`, `stop_limit`     | Stop trigger price             |
-| `all_or_none` | bool    | no                               | Fill entirely or not at all    |
-
-**Response:**
-```json
-{
-  "data": {
-    "order_id": 1,
-    "bank_id": 1,
-    "listing_id": 1,
-    "status": "active",
-    "direction": "buy",
-    "order_type": "limit",
-    "quantity": 50,
-    "filled_quantity": 0,
-    "remaining_quantity": 50,
-    "limit_value": "175.00",
-    "stop_value": null,
-    "all_or_none": false,
-    "fills": [],
-    "total_filled_cost": "0.00",
-    "securities_delta": "0",
-    "cost_delta": "0.00",
-    "created_at": "2026-01-15T10:00:00Z",
-    "updated_at": "2026-01-15T10:00:00Z"
-  }
-}
-```
-
-### List Orders
-
-```
-GET /api/market/orders
-```
-
-**Auth:** Required
-
-| Parameter     | Type   | In    | Description                              | Default |
-|---------------|--------|-------|------------------------------------------|---------|
-| `status`      | string | query | Filter: active, filled, cancelled        | —       |
-| `direction`   | string | query | Filter: buy, sell                        | —       |
-| `listing_id`  | uint   | query | Filter by listing                        | —       |
-| `exchange_id` | uint   | query | Filter by exchange (via listing join)    | —       |
-
-**Response:** Array of order objects (same structure as Place Order response).
-
-### Get Order by ID
-
-```
-GET /api/market/orders/:id
-```
-
-**Auth:** Required
-
-| Parameter | Type | In   | Description |
-|-----------|------|------|-------------|
-| `id`      | uint | path | Order ID    |
-
-### Cancel Order
-
-```
-DELETE /api/market/orders/:id
-```
-
-**Auth:** Required
-
-| Parameter | Type | In   | Description |
-|-----------|------|------|-------------|
-| `id`      | uint | path | Order ID    |
-
-**Response:**
-```json
-{
-  "data": {
-    "status": "cancelled"
-  }
-}
-```
-
----
-
 ## Admin
 
 ### Toggle Exchange Hours
@@ -859,7 +627,7 @@ DELETE /api/market/orders/:id
 POST /api/admin/exchanges/toggle-hours
 ```
 
-**Auth:** Required
+**Auth:** `X-Admin-Key`
 
 Toggles whether exchange operating hours are enforced. When disabled, trading is allowed at any time.
 
@@ -878,7 +646,7 @@ Toggles whether exchange operating hours are enforced. When disabled, trading is
 POST /api/admin/simulation/speed
 ```
 
-**Auth:** Required
+**Auth:** `X-Admin-Key`
 
 **Request Body:**
 ```json
@@ -906,7 +674,7 @@ POST /api/admin/simulation/speed
 GET /api/admin/agents
 ```
 
-**Auth:** Required
+**Auth:** `X-Admin-Key`
 
 Returns agent counts grouped by archetype.
 
@@ -928,7 +696,7 @@ Returns agent counts grouped by archetype.
 GET /api/admin/stats
 ```
 
-**Auth:** Required
+**Auth:** `X-Admin-Key`
 
 **Response:**
 ```json
@@ -950,7 +718,7 @@ GET /api/admin/stats
 GET /api/admin/fast-mode
 ```
 
-**Auth:** Required
+**Auth:** `X-Admin-Key`
 
 **Response:**
 ```json
@@ -967,7 +735,7 @@ GET /api/admin/fast-mode
 POST /api/admin/fast-mode
 ```
 
-**Auth:** Required
+**Auth:** `X-Admin-Key`
 
 **Request Body:**
 ```json
@@ -995,7 +763,7 @@ POST /api/admin/fast-mode
 GET /api/admin/agent-external-trading
 ```
 
-**Auth:** Required
+**Auth:** `X-Admin-Key`
 
 **Response:**
 ```json
@@ -1013,7 +781,7 @@ GET /api/admin/agent-external-trading
 POST /api/admin/agent-external-trading
 ```
 
-**Auth:** Required
+**Auth:** `X-Admin-Key`
 
 **Request Body:**
 ```json
@@ -1039,7 +807,7 @@ POST /api/admin/agent-external-trading
 GET /api/admin/conservation-check
 ```
 
-**Auth:** Required
+**Auth:** `X-Admin-Key`
 
 **Response:**
 ```json

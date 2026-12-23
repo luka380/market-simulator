@@ -23,17 +23,15 @@ Where `exchange_id` identifies the specific simulated exchange on the provider.
 
 ## 2. Authentication
 
-All protocol requests must include the `X-Protocol-Key` header:
+All protocol requests must include the client's API key in the `X-Protocol-Key` header (`X-API-Key` works too):
 
 ```
-X-Protocol-Key: dep_<64_hex_characters>
+X-Protocol-Key: ms_<64_hex_characters>
 ```
 
-Protocol keys are generated during exchange registration and follow the format `dep_` followed by 64 hex characters.
+**Obtaining a key:** register once with `POST /api/banks/register`; the response contains the key.
 
-**Obtaining a key:**
-- Banks register via `POST /api/exchanges/register-external` and receive a key automatically.
-- Admins can supply or auto-generate keys via `POST /api/admin/exchanges/add-external`.
+There is a second kind of key, `dep_` followed by 64 hex characters. A bank that runs an exchange of its own registers it with `POST /api/exchanges/register-external` and receives such a key. The simulator sends it as `X-Protocol-Key` when it calls that bank, so the bank can recognise the simulator. It does not give access to this API.
 
 Requests without a valid key receive `401 Unauthorized`.
 
@@ -208,7 +206,7 @@ Atomically matches against the order book and temporarily locks the matched entr
 }
 ```
 
-Reservations expire automatically after the configured TTL (default 5 minutes). Expired reservations release all locked order book entries.
+Reservations expire automatically after the configured TTL (`RESERVATION_TTL_SECONDS`, default 30 seconds). Expired reservations release all locked order book entries.
 
 #### Get Reservation
 
@@ -315,7 +313,7 @@ POST /exchanges/:exchange_id/protocol/orders
 | `limit_value`  | decimal | yes for `limit`, `stop_limit`    | Limit price                              |
 | `stop_value`   | decimal | yes for `stop`, `stop_limit`     | Stop trigger price                       |
 | `all_or_none`  | bool    | no                               | Fill entirely or not at all              |
-| `callback_url` | string  | no                               | URL for fill webhooks                    |
+| `callback_url` | string  | no                               | Accepted, but fill webhooks are not sent yet |
 
 **Response:** `201 Created`
 ```json
@@ -434,7 +432,7 @@ Called by the provider to send payment to the seller.
 POST /protocol/webhook/order-fill
 ```
 
-Fired when a standing order receives a fill. Best-effort delivery.
+**Not implemented yet:** the simulator accepts this call but does not send it. Use the `order_fill` WebSocket event or poll the order.
 
 **Request Body:**
 ```json
@@ -473,13 +471,11 @@ When a reservation is confirmed, the provider initiates a settlement saga to tra
 2. Provider sends payment to client via `POST /protocol/receive-payment` (`type: payment`)
 3. Settlement moves to `settled`
 
-### Compensation (Failure Recovery)
+### Failures
 
-If settlement fails at any step:
+If a delivery fails, the settlement moves to `settlement_failed` and stays there. The trade itself is not reversed. The protocol reserves `type: reversal` in both callbacks for that, but the simulator does not send it yet. There is also no deadline for the client's payment.
 
-- If stock was already delivered, the provider sends a `POST /protocol/receive-stock` with `type: reversal`
-- If payment was already sent, the provider sends a `POST /protocol/receive-payment` with `type: reversal`
-- Settlement status moves to `settlement_failed`
+Orders placed with `POST /orders` do not start a settlement; their fills are reported by the order itself and by `order_fill` events.
 
 ### Settlement States
 
@@ -488,7 +484,7 @@ If settlement fails at any step:
 | `confirming`        | Settlement created, processing started          |
 | `stock_delivered`   | Stock delivered, awaiting payment               |
 | `settled`           | Both sides fulfilled, trade complete            |
-| `settlement_failed` | Settlement failed, compensation applied if needed |
+| `settlement_failed` | The delivery failed |
 
 ---
 
@@ -562,7 +558,7 @@ A client wants to place a standing buy order that stays on the book.
 2. GET /exchanges/1/protocol/orders/12
    <- { "order_id": 12, "status": "active", "filled_quantity": 0 }
 
-   (When a fill occurs, provider fires webhook to callback_url)
+   (Fills appear here and as order_fill events over WebSocket)
 
 3. DELETE /exchanges/1/protocol/orders/12
    <- { "status": "cancelled" }
@@ -587,7 +583,7 @@ All locked order book entries are released back to the active pool.
 
 ## 7. WebSocket Transport
 
-The DEP protocol supports WebSocket as an alternative to the REST transport. All 16 methods and 9 event types are available over a single persistent connection, making it suitable for real-time trading and low-latency order management.
+The DEP protocol supports WebSocket as an alternative to the REST transport. All methods and events are available over a single persistent connection, making it suitable for real-time trading and low-latency order management.
 
 ### 7.1 Connection
 
@@ -660,7 +656,7 @@ There are three message types on the wire:
 | `list_stocks`          | C → S     | _(none)_                                                                                  | List all stocks on this exchange                 |
 | `get_stock`            | C → S     | `ticker`                                                                                  | Get a single stock's current data                |
 | `list_listings`        | C → S     | `security_type` _(optional)_                                                              | List all listings, optionally filtered by type   |
-| `get_orderbook`        | C → S     | `listing_id`, `depth` _(default 20)_                                                      | Get aggregated bid/ask levels                    |
+| `get_orderbook`        | C → S     | `listing_id`, `depth` _(default 20, at most 100)_                                                | Get aggregated bid/ask levels                    |
 | `get_history`          | C → S     | `listing_id`, `interval`, `from` (RFC3339), `to` (RFC3339)                               | Get OHLCV candle history                         |
 | `reserve`              | C → S     | `ticker`, `direction`, `quantity`                                                         | Two-phase: atomically reserve order-book entries |
 | `get_reservation`      | C → S     | `reservation_id`                                                                          | Retrieve reservation status and matches          |
@@ -678,13 +674,11 @@ There are three message types on the wire:
 |----------------------|--------------------|---------------------------------------------------------------------|
 | `price_update`       | Subscription       | Ticker price changed; payload: `{ticker, price, high, low, change}` |
 | `trade`              | Subscription       | A trade was executed; payload: `{ticker, price, quantity}`          |
-| `orderbook_update`   | Subscription       | Order-book depth changed; payload: `{listing_id, bids, asks}`       |
 | `order_fill`         | Automatic (bank)   | One of the bank's orders received a partial or full fill            |
-| `order_status`       | Automatic (bank)   | An order's status changed (e.g. active → filled, cancelled)         |
-| `reservation_expired`| Automatic (bank)   | A pending reservation was not confirmed before TTL elapsed          |
-| `settlement_update`  | Automatic (bank)   | Settlement saga state changed (stock_delivered, settled, failed)    |
 | `receive_stock`      | Automatic (bank)   | Provider delivers stock to the buyer during settlement              |
 | `receive_payment`    | Automatic (bank)   | Provider delivers payment to the seller during settlement           |
+
+Reserved names that are not sent yet: `orderbook_update`, `order_status`, `reservation_expired`, `settlement_update`.
 
 ### 7.6 Subscription
 
@@ -694,8 +688,8 @@ Use `subscribe` and `unsubscribe` to control which market-data events are delive
 {"id": 2, "method": "subscribe", "params": {"channels": ["price_update", "trade"], "tickers": ["APXT", "BNKX"]}}
 ```
 
-- **Subscription-gated events** (`price_update`, `trade`, `orderbook_update`): only sent when the connection has an active subscription for the relevant channel and ticker.
-- **Automatic events** (`order_fill`, `order_status`, `reservation_expired`, `settlement_update`, `receive_stock`, `receive_payment`): delivered to all authenticated connections belonging to the affected bank — no subscription needed.
+- **Subscription-gated events** (`price_update`, `trade`): only sent when the connection has an active subscription for the relevant channel and ticker.
+- **Automatic events** (`order_fill`, `receive_stock`, `receive_payment`): delivered to all authenticated connections belonging to the affected bank — no subscription needed.
 
 To subscribe to all tickers use the wildcard `"*"`:
 
@@ -712,7 +706,7 @@ During the settlement saga the provider attempts to deliver assets by pushing `r
 {"event": "receive_payment", "data": {"amount": "2615.00", "currency": "USD", "type": "payment"}}
 ```
 
-If the bank is **not connected** via WebSocket (`IsBankConnected` returns false), the provider falls back to the REST callback URL supplied in the `confirm_reservation` params (or the `place_order` `callback_url` field).
+If the bank is **not connected** via WebSocket (`IsBankConnected` returns false), the provider falls back to the REST callback URL supplied in the `confirm_reservation` params.
 
 ### 7.8 Example: Full Trading Flow over WebSocket
 
@@ -737,8 +731,5 @@ If the bank is **not connected** via WebSocket (`IsBankConnected` returns false)
    ← {"id": 4, "result": {"order_id": 88, "status": "active", "filled_quantity": 0, ...}}
 
 6. Receive fill event (server-pushed, no request needed)
-   ← {"event": "order_fill", "data": {"order_id": 88, "price": "52.00", "quantity": 10, "total_cost": "520.00"}}
-
-7. Receive settlement events
-   ← {"event": "receive_stock", "data": {"ticker": "APXT", "quantity": 10, "price": "52.00", "total_cost": "520.00", "type": "delivery"}}
+   ← {"event": "order_fill", "data": {"order_id": 88, "fill": {"price": "52.00", "quantity": 10, "total_cost": "520.00", "filled_at": "..."}, "order_status": "filled", "filled_quantity": 10, "remaining_quantity": 0}}
 ```

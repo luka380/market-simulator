@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: simulator
+          POSTGRES_DB: simtest
+          POSTGRES_HOST_AUTH_METHOD: trust # throwaway database, no password needed
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U simulator -d simtest"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Formatting
+        run: |
+          files=$(gofmt -l .)
+          if [ -n "$files" ]; then echo "Run gofmt on:"; echo "$files"; exit 1; fi
+      - name: Build
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Test on SQLite
+        run: go test -race ./...
+      - name: Test on PostgreSQL
+        run: go test -race -count=1 ./...
+        env:
+          TEST_POSTGRES_DSN: host=localhost port=5432 user=simulator dbname=simtest sslmode=disable

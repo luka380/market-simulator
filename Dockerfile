@@ -12,5 +12,6 @@ COPY --from=builder /app/bin/market-simulator .
 RUN mkdir -p data
 COPY --from=builder /app/data ./data
 EXPOSE 8080
+ENV GIN_MODE=release
 USER nobody
 CMD ["./market-simulator"]

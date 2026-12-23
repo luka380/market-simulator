@@ -52,7 +52,7 @@ services:
       REDIS_ADDR: redis:6379
       HTTP_PORT: 8080
       SIMULATION_TICK_SECONDS: 15
-      EXCHANGE_HOURS_ENABLED: "true"
+      EXCHANGE_HOURS_ENABLED: "false"
 
 volumes:
   pgdata:

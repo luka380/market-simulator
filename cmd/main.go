@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"math/rand"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -121,6 +123,12 @@ func main() {
 	historySvc := service.NewHistoryService(influxClient, dailyPriceRepo)
 	settingRepo := repository.NewSystemSettingRepository(db)
 	adminSvc := service.NewAdminService(db, settingRepo, agentRepo)
+	// The admin API can change this later; the environment sets the first value.
+	if _, err := settingRepo.Get("exchange_hours_enabled"); errors.Is(err, gorm.ErrRecordNotFound) {
+		if err := settingRepo.Set("exchange_hours_enabled", strconv.FormatBool(cfg.ExchangeHoursEnabled)); err != nil {
+			log.Printf("WARNING: store exchange hours setting: %v", err)
+		}
+	}
 
 	// WebSocket manager
 	wsManager := protocol.NewWSManager()

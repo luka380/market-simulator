@@ -37,12 +37,6 @@ func (r *AgentRepository) Count() (int64, error) {
 	return count, err
 }
 
-func (r *AgentRepository) GetHolding(agentID, listingID uint64) (*model.SimAgentHolding, error) {
-	var holding model.SimAgentHolding
-	err := r.db.Where("agent_id = ? AND listing_id = ?", agentID, listingID).First(&holding).Error
-	return &holding, err
-}
-
 func (r *AgentRepository) ListHoldings(agentID uint64) ([]model.SimAgentHolding, error) {
 	var holdings []model.SimAgentHolding
 	err := r.db.Where("agent_id = ?", agentID).Find(&holdings).Error

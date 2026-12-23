@@ -63,22 +63,20 @@ func seedTestBank(t *testing.T, db *gorm.DB, name string) model.Bank {
 
 func buildServices(db *gorm.DB, resTTL time.Duration) (*service.MarketService, *repository.OrderBookRepository) {
 	obRepo := repository.NewOrderBookRepository(db)
-	tradeRepo := repository.NewTradeRepository(db)
 	listingRepo := repository.NewListingRepository(db)
 	resRepo := repository.NewReservationRepository(db)
 	bankOrderRepo := repository.NewBankOrderRepository(db)
 	agentRepo := repository.NewAgentRepository(db)
-	engine := orderbook.NewEngine(db, obRepo, tradeRepo, listingRepo, agentRepo)
+	engine := orderbook.NewEngine(db, obRepo, listingRepo, agentRepo)
 	marketSvc := service.NewMarketService(engine, db, resRepo, bankOrderRepo, resTTL)
 	return marketSvc, obRepo
 }
 
 func buildEngine(db *gorm.DB) (*orderbook.Engine, *repository.AgentRepository) {
 	obRepo := repository.NewOrderBookRepository(db)
-	tradeRepo := repository.NewTradeRepository(db)
 	listingRepo := repository.NewListingRepository(db)
 	agentRepo := repository.NewAgentRepository(db)
-	engine := orderbook.NewEngine(db, obRepo, tradeRepo, listingRepo, agentRepo)
+	engine := orderbook.NewEngine(db, obRepo, listingRepo, agentRepo)
 	return engine, agentRepo
 }
 
@@ -468,10 +466,7 @@ func TestConservation_TradeSettlement(t *testing.T) {
 	}
 
 	// Verify seller's holding is locked (10 units locked)
-	sellerHolding, err := agentRepo.GetHolding(seller.ID, listing.ID)
-	if err != nil {
-		t.Fatalf("GetHolding for seller failed: %v", err)
-	}
+	sellerHolding := testutil.LoadHolding(t, db, seller.ID, listing.ID)
 	if sellerHolding.LockedQuantity != 10 {
 		t.Errorf("expected seller LockedQuantity=10 after ask, got %d", sellerHolding.LockedQuantity)
 	}
@@ -510,10 +505,7 @@ func TestConservation_TradeSettlement(t *testing.T) {
 	if !refreshedBuyer.LockedCash.IsZero() {
 		t.Errorf("buyer LockedCash: expected 0, got %s", refreshedBuyer.LockedCash)
 	}
-	buyerHolding, err := agentRepo.GetHolding(buyer.ID, listing.ID)
-	if err != nil {
-		t.Fatalf("GetHolding buyer failed: %v", err)
-	}
+	buyerHolding := testutil.LoadHolding(t, db, buyer.ID, listing.ID)
 	if buyerHolding.Quantity != 10 {
 		t.Errorf("buyer holdings: expected 10, got %d", buyerHolding.Quantity)
 	}
@@ -527,10 +519,7 @@ func TestConservation_TradeSettlement(t *testing.T) {
 	if !refreshedSeller.CashBalance.Equal(expectedSellerCash) {
 		t.Errorf("seller CashBalance: expected %s, got %s", expectedSellerCash, refreshedSeller.CashBalance)
 	}
-	refreshedSellerHolding, err := agentRepo.GetHolding(seller.ID, listing.ID)
-	if err != nil {
-		t.Fatalf("GetHolding seller failed: %v", err)
-	}
+	refreshedSellerHolding := testutil.LoadHolding(t, db, seller.ID, listing.ID)
 	if refreshedSellerHolding.Quantity != 40 {
 		t.Errorf("seller holdings: expected 40, got %d", refreshedSellerHolding.Quantity)
 	}

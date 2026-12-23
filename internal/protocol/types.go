@@ -44,15 +44,6 @@ type OrderBookResponse struct {
 	Asks        []OrderBookLevel `json:"asks"`
 }
 
-type CandlePoint struct {
-	Open      float64   `json:"open"`
-	High      float64   `json:"high"`
-	Low       float64   `json:"low"`
-	Close     float64   `json:"close"`
-	Volume    int64     `json:"volume"`
-	Timestamp time.Time `json:"timestamp"`
-}
-
 type ReserveRequest struct {
 	Ticker    string `json:"ticker" binding:"required"`
 	Direction string `json:"direction" binding:"required"`

@@ -30,8 +30,7 @@ func newMarket(t *testing.T) *market {
 	t.Helper()
 	db := testutil.NewDB(t)
 	stockListing := testutil.Listing(t, db, "TST", "100")
-	engine := orderbook.NewEngine(db, repository.NewOrderBookRepository(db), repository.NewTradeRepository(db),
-		repository.NewListingRepository(db), repository.NewAgentRepository(db))
+	engine := orderbook.NewEngine(db, repository.NewOrderBookRepository(db), repository.NewListingRepository(db), repository.NewAgentRepository(db))
 	m := &market{
 		db: db, engine: engine, expirer: NewExpirer(db, engine), home: stockListing.ExchangeID,
 		svc: service.NewMarketService(engine, db, repository.NewReservationRepository(db), repository.NewBankOrderRepository(db), time.Minute),

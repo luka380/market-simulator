@@ -35,12 +35,6 @@ func (r *BankRepository) FindByAPIKey(key string) (*model.Bank, error) {
 	return &bank, nil
 }
 
-func (r *BankRepository) GetByID(id uint64) (*model.Bank, error) {
-	var bank model.Bank
-	err := r.db.First(&bank, id).Error
-	return &bank, err
-}
-
 // HashStoredAPIKeys converts a database in which banks still have their keys in
 // plain text. The keys keep working. It runs in one transaction and does nothing
 // when there is no such column, so it is safe on every start. Call it before

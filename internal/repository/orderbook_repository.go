@@ -15,16 +15,6 @@ func NewOrderBookRepository(db *gorm.DB) *OrderBookRepository {
 	return &OrderBookRepository{db: db}
 }
 
-func (r *OrderBookRepository) Create(entry *model.OrderBookEntry) error {
-	return r.db.Create(entry).Error
-}
-
-func (r *OrderBookRepository) GetByID(id uint64) (*model.OrderBookEntry, error) {
-	var entry model.OrderBookEntry
-	err := r.db.First(&entry, id).Error
-	return &entry, err
-}
-
 // PriceLevel is the quantity on offer at one price.
 type PriceLevel struct {
 	Price         decimal.Decimal

@@ -22,7 +22,7 @@ func newLoop(t *testing.T) *SimulationLoop {
 	listings := repository.NewListingRepository(db)
 	agents := repository.NewAgentRepository(db)
 	ob := repository.NewOrderBookRepository(db)
-	engine := orderbook.NewEngine(db, ob, repository.NewTradeRepository(db), listings, agents)
+	engine := orderbook.NewEngine(db, ob, listings, agents)
 
 	var ids []uint64
 	for _, ticker := range []string{"AAA", "BBB", "CCC", "DDD"} {

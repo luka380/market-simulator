@@ -118,11 +118,6 @@ func (c *WSClient) Closed() bool {
 	}
 }
 
-// Subscribe asks for market events about the given tickers.
-func (c *WSClient) Subscribe(channels, tickers []string) error {
-	return c.request("subscribe", map[string][]string{"channels": channels, "tickers": tickers}, nil)
-}
-
 // ListStocks returns all stocks available on the exchange.
 func (c *WSClient) ListStocks() ([]ProtocolStock, error) {
 	var stocks []ProtocolStock

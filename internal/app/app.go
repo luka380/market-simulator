@@ -64,7 +64,7 @@ func New(db *gorm.DB, o Options) *App {
 	book, agents := repository.NewOrderBookRepository(db), repository.NewAgentRepository(db)
 	externalExchanges := repository.NewExternalExchangeRepository(db)
 
-	engine := orderbook.NewEngine(db, book, repository.NewTradeRepository(db), listings, agents)
+	engine := orderbook.NewEngine(db, book, listings, agents)
 	o.Cache.Listen(engine)
 
 	market := service.NewMarketService(engine, db, repository.NewReservationRepository(db), repository.NewBankOrderRepository(db), o.ReservationTTL)

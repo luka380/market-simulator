@@ -18,8 +18,7 @@ import (
 var dec = testutil.Dec
 
 func newEngine(db *gorm.DB) *orderbook.Engine {
-	return orderbook.NewEngine(db, repository.NewOrderBookRepository(db), repository.NewTradeRepository(db),
-		repository.NewListingRepository(db), repository.NewAgentRepository(db))
+	return orderbook.NewEngine(db, repository.NewOrderBookRepository(db), repository.NewListingRepository(db), repository.NewAgentRepository(db))
 }
 
 type book struct {

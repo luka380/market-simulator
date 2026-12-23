@@ -22,7 +22,6 @@ import (
 type Engine struct {
 	db          *gorm.DB
 	obRepo      *repository.OrderBookRepository
-	tradeRepo   *repository.TradeRepository
 	listingRepo *repository.ListingRepository
 	agentRepo   *repository.AgentRepository
 	locks       sync.Map // map[uint64]*sync.Mutex — per-listing locks
@@ -42,8 +41,8 @@ type Engine struct {
 const priceScale = 8
 
 // NewEngine creates a new matching engine.
-func NewEngine(db *gorm.DB, obRepo *repository.OrderBookRepository, tradeRepo *repository.TradeRepository, listingRepo *repository.ListingRepository, agentRepo *repository.AgentRepository) *Engine {
-	return &Engine{db: db, obRepo: obRepo, tradeRepo: tradeRepo, listingRepo: listingRepo, agentRepo: agentRepo}
+func NewEngine(db *gorm.DB, obRepo *repository.OrderBookRepository, listingRepo *repository.ListingRepository, agentRepo *repository.AgentRepository) *Engine {
+	return &Engine{db: db, obRepo: obRepo, listingRepo: listingRepo, agentRepo: agentRepo}
 }
 
 // getLock returns (or creates) a per-listing mutex so that only one match

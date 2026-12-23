@@ -722,7 +722,7 @@ There are three message types on the wire:
 | `authenticate`         | C → S     | `protocol_key`                                                                            | Authenticate the connection (must be first)      |
 | `subscribe`            | C → S     | `channels[]`, `tickers[]`                                                                 | Subscribe to market-data events for tickers      |
 | `unsubscribe`          | C → S     | `channels[]`, `tickers[]`                                                                 | Remove subscriptions                             |
-| `list_stocks`          | C → S     | `sector` _(optional)_                                                                     | List all stocks on this exchange                 |
+| `list_stocks`          | C → S     | `sector`, `page`, `per_page` _(all optional)_                                             | List all stocks on this exchange                 |
 | `get_stock`            | C → S     | `ticker`                                                                                  | Get a single stock's current data                |
 | `list_listings`        | C → S     | `security_type` _(optional)_                                                              | List all listings, optionally filtered by type   |
 | `get_orderbook`        | C → S     | `listing_id`, `depth` _(default 20, at most 100)_                                                | Get aggregated bid/ask levels                    |

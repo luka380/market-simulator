@@ -207,6 +207,34 @@ func TestEveryListingCanBeTraded(t *testing.T) {
 			t.Errorf("nobody holds the new listing %d", l.ID)
 		}
 	}
+	// The new listings get order books, and those that exist are left alone.
+	books := func() map[uint64]int64 {
+		var rows []struct {
+			ListingID uint64
+			Orders    int64
+		}
+		db.Model(&model.OrderBookEntry{}).Select("listing_id, COUNT(*) AS orders").Group("listing_id").Scan(&rows)
+		m := make(map[uint64]int64)
+		for _, r := range rows {
+			m[r.ListingID] = r.Orders
+		}
+		return m
+	}
+	before := books()
+	if err := SeedOrderBooks(db); err != nil {
+		t.Fatal(err)
+	}
+	after := books()
+	for id, orders := range before {
+		if after[id] != orders {
+			t.Errorf("listing %d had %d orders and has %d", id, orders, after[id])
+		}
+	}
+	for _, l := range listings {
+		if after[l.ID] == 0 {
+			t.Errorf("listing %d has no orders", l.ID)
+		}
+	}
 	conserved("after more agents")
 }
 

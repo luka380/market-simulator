@@ -94,7 +94,7 @@ func buildServices(db *gorm.DB, resTTL time.Duration) (*service.MarketService, *
 	bankOrderRepo := repository.NewBankOrderRepository(db)
 	agentRepo := repository.NewAgentRepository(db)
 	engine := orderbook.NewEngine(db, obRepo, tradeRepo, listingRepo, agentRepo)
-	marketSvc := service.NewMarketService(engine, db, obRepo, resRepo, bankOrderRepo, resTTL)
+	marketSvc := service.NewMarketService(engine, db, resRepo, bankOrderRepo, resTTL)
 	return marketSvc, obRepo
 }
 
@@ -697,7 +697,7 @@ func TestExternalExchangeRegistration(t *testing.T) {
 	}
 
 	// Deactivate
-	if err := extRepo.Deactivate(ext.ID); err != nil {
+	if err := extRepo.Deactivate(ext.ID, &bank.ID); err != nil {
 		t.Fatalf("Deactivate failed: %v", err)
 	}
 

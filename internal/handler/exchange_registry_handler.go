@@ -3,11 +3,14 @@ package handler
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 
 	"github.com/market-simulator/internal/middleware"
 	"github.com/market-simulator/internal/model"
@@ -41,6 +44,12 @@ func generateProtocolKey() (string, error) {
 	return "dep_" + hex.EncodeToString(b), nil
 }
 
+// isHTTPURL reports whether text is an absolute http or https address.
+func isHTTPURL(text string) bool {
+	u, err := url.Parse(text)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
 // RegisterExternal handles POST /api/exchanges/register-external
 // Auth required (bank API key from context).
 func (h *ExchangeRegistryHandler) RegisterExternal(c *gin.Context) {
@@ -52,6 +61,10 @@ func (h *ExchangeRegistryHandler) RegisterExternal(c *gin.Context) {
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		middleware.ApiError(c, http.StatusBadRequest, "validation_error", err.Error())
+		return
+	}
+	if !isHTTPURL(req.BaseURL) {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "base_url must be an http or https address")
 		return
 	}
 
@@ -71,7 +84,7 @@ func (h *ExchangeRegistryHandler) RegisterExternal(c *gin.Context) {
 	}
 
 	if err := h.extExchRepo.Create(ext); err != nil {
-		middleware.ApiError(c, http.StatusBadRequest, "create_failed", err.Error())
+		middleware.ApiError(c, http.StatusBadRequest, "create_failed", "could not store the exchange; base_url may already be registered")
 		return
 	}
 
@@ -88,6 +101,10 @@ func (h *ExchangeRegistryHandler) AdminAddExternal(c *gin.Context) {
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		middleware.ApiError(c, http.StatusBadRequest, "validation_error", err.Error())
+		return
+	}
+	if !isHTTPURL(req.BaseURL) {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "base_url must be an http or https address")
 		return
 	}
 
@@ -110,7 +127,7 @@ func (h *ExchangeRegistryHandler) AdminAddExternal(c *gin.Context) {
 	}
 
 	if err := h.extExchRepo.Create(ext); err != nil {
-		middleware.ApiError(c, http.StatusBadRequest, "create_failed", err.Error())
+		middleware.ApiError(c, http.StatusBadRequest, "create_failed", "could not store the exchange; base_url may already be registered")
 		return
 	}
 
@@ -118,15 +135,31 @@ func (h *ExchangeRegistryHandler) AdminAddExternal(c *gin.Context) {
 }
 
 // DeactivateExternal handles DELETE /api/exchanges/external/:id
+// A bank can deactivate only exchanges that it registered.
 func (h *ExchangeRegistryHandler) DeactivateExternal(c *gin.Context) {
+	bankID := c.MustGet("bank_id").(uint64)
+	h.deactivate(c, &bankID)
+}
+
+// AdminDeactivateExternal handles DELETE /api/admin/exchanges/external/:id
+func (h *ExchangeRegistryHandler) AdminDeactivateExternal(c *gin.Context) {
+	h.deactivate(c, nil)
+}
+
+func (h *ExchangeRegistryHandler) deactivate(c *gin.Context, bankID *uint64) {
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	if err != nil {
 		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "invalid id")
 		return
 	}
 
-	if err := h.extExchRepo.Deactivate(id); err != nil {
-		middleware.ApiError(c, http.StatusInternalServerError, "deactivate_failed", err.Error())
+	err = h.extExchRepo.Deactivate(id, bankID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		middleware.ApiError(c, http.StatusNotFound, "not_found", "external exchange not found")
+		return
+	}
+	if err != nil {
+		middleware.ApiError(c, http.StatusInternalServerError, "deactivate_failed", "failed to deactivate the exchange")
 		return
 	}
 

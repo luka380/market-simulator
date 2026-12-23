@@ -20,6 +20,9 @@ func NewSecurityHandler(svc *service.SecurityService) *SecurityHandler {
 	return &SecurityHandler{service: svc}
 }
 
+// maxPerPage limits how many rows one request can ask for.
+const maxPerPage = 500
+
 func parsePage(c *gin.Context) (int, int) {
 	page, err := strconv.Atoi(c.DefaultQuery("page", "1"))
 	if err != nil || page < 1 {
@@ -29,7 +32,7 @@ func parsePage(c *gin.Context) (int, int) {
 	if err != nil || perPage < 1 {
 		perPage = 20
 	}
-	return page, perPage
+	return page, min(perPage, maxPerPage)
 }
 
 // ListStocks returns a paginated list of stocks with optional sector/exchange filters.

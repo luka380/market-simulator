@@ -27,7 +27,7 @@ func newMarket(t *testing.T, ttl time.Duration) *market {
 	db := testutil.NewDB(t)
 	ob := repository.NewOrderBookRepository(db)
 	engine := orderbook.NewEngine(db, ob, repository.NewTradeRepository(db), repository.NewListingRepository(db), repository.NewAgentRepository(db))
-	svc := service.NewMarketService(engine, db, ob, repository.NewReservationRepository(db), repository.NewBankOrderRepository(db), ttl)
+	svc := service.NewMarketService(engine, db, repository.NewReservationRepository(db), repository.NewBankOrderRepository(db), ttl)
 	return &market{t: t, db: db, engine: engine, svc: svc, listing: testutil.Listing(t, db, "TST", "100"), bank: testutil.Bank(t, db, "main")}
 }
 

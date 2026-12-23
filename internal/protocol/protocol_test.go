@@ -31,6 +31,8 @@ func TestMain(m *testing.M) {
 	m.Run()
 }
 
+const adminKey = "test-admin-key"
+
 // exchange is a running simulator with one listed stock, TST, and one bank.
 type exchange struct {
 	t       *testing.T
@@ -52,13 +54,13 @@ func newExchange(t *testing.T) *exchange {
 	extRepo := repository.NewExternalExchangeRepository(db)
 
 	engine := orderbook.NewEngine(db, ob, repository.NewTradeRepository(db), listingRepo, agentRepo)
-	marketSvc := service.NewMarketService(engine, db, ob, repository.NewReservationRepository(db), repository.NewBankOrderRepository(db), time.Minute)
+	marketSvc := service.NewMarketService(engine, db, repository.NewReservationRepository(db), repository.NewBankOrderRepository(db), time.Minute)
 	historySvc := service.NewHistoryService(nil)
-	listingSvc := service.NewListingService(listingRepo, stockRepo, futuresRepo, forexRepo, optionRepo, exchangeRepo)
+	listingSvc := service.NewListingService(listingRepo, exchangeRepo)
 	manager := protocol.NewWSManager()
 	engine.OnTrade(protocol.NewTradeFeed(db, manager).Publish)
 	settlements := protocol.NewSettlementExecutor(repository.NewProtocolSettlementRepository(db), manager)
-	provider := protocol.NewProviderHandler(listingRepo, stockRepo, futuresRepo, forexRepo, optionRepo, exchangeRepo, ob, historySvc, marketSvc, bankRepo, extRepo, settlements)
+	provider := protocol.NewProviderHandler(listingRepo, stockRepo, exchangeRepo, ob, historySvc, marketSvc, extRepo, settlements)
 
 	router := handler.SetupRouter(handler.NewBankHandler(bankRepo),
 		handler.NewExchangeHandler(service.NewExchangeService(exchangeRepo), listingSvc),
@@ -66,7 +68,7 @@ func newExchange(t *testing.T) *exchange {
 		handler.NewListingHandler(listingSvc), handler.NewHistoryHandler(historySvc),
 		handler.NewAdminHandler(service.NewAdminService(db, repository.NewSystemSettingRepository(db), agentRepo)),
 		handler.NewExchangeRegistryHandler(extRepo, exchangeRepo, "http://self"),
-		provider, protocol.NewCallbackHandler(), protocol.NewWSHandler(manager, bankRepo, provider), middleware.APIKeyAuth(bankRepo))
+		provider, protocol.NewCallbackHandler(), protocol.NewWSHandler(manager, bankRepo, provider), middleware.APIKeyAuth(bankRepo), middleware.AdminAuth(adminKey))
 	srv := httptest.NewServer(router)
 	t.Cleanup(srv.Close)
 

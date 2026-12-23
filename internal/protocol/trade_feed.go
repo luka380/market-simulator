@@ -6,19 +6,21 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/market-simulator/internal/model"
+	"github.com/market-simulator/internal/repository"
 )
 
 // TradeFeed pushes executed trades to WebSocket clients. Register its Publish
 // method with the matching engine so that every trade is announced, whatever
 // caused it.
 type TradeFeed struct {
-	db      *gorm.DB
-	manager *WSManager
+	db       *gorm.DB
+	listings *repository.ListingRepository
+	manager  *WSManager
 }
 
 // NewTradeFeed creates a feed that broadcasts through the given manager.
 func NewTradeFeed(db *gorm.DB, manager *WSManager) *TradeFeed {
-	return &TradeFeed{db: db, manager: manager}
+	return &TradeFeed{db: db, listings: repository.NewListingRepository(db), manager: manager}
 }
 
 // Publish sends "trade" and "price_update" to the exchange's subscribers and
@@ -33,7 +35,7 @@ func (f *TradeFeed) Publish(trade model.Trade) {
 		log.Printf("WARN: trade feed: load listing %d: %v", trade.ListingID, err)
 		return
 	}
-	ticker := f.ticker(&listing)
+	ticker := f.listings.Ticker(&listing)
 	f.manager.BroadcastToExchange(listing.ExchangeID, WSEvent{Event: "trade", Data: map[string]interface{}{
 		"listing_id": trade.ListingID, "ticker": ticker,
 		"price": trade.Price, "quantity": trade.Quantity, "executed_at": trade.ExecutedAt,
@@ -60,16 +62,4 @@ func (f *TradeFeed) Publish(trade model.Trade) {
 			"remaining_quantity": order.Quantity - order.FilledQuantity,
 		}})
 	}
-}
-
-func (f *TradeFeed) ticker(listing *model.Listing) string {
-	table, ok := map[string]string{
-		"stock": "stocks", "futures": "futures_contracts", "forex": "forex_pairs", "option": "options",
-	}[listing.SecurityType]
-	if !ok {
-		return ""
-	}
-	var ticker string
-	f.db.Table(table).Select("ticker").Where("id = ?", listing.SecurityID).Scan(&ticker)
-	return ticker
 }

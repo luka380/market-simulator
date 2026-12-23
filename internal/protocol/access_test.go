@@ -1,0 +1,115 @@
+package protocol_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/market-simulator/internal/model"
+	"github.com/market-simulator/internal/testutil"
+)
+
+// status sends a request with one authentication header and returns the
+// response status code.
+func (x *exchange) status(method, path, header, key, body string) int {
+	x.t.Helper()
+	req, err := http.NewRequest(method, x.root+path, strings.NewReader(body))
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	req.Header.Set(header, key)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	res.Body.Close()
+	return res.StatusCode
+}
+
+func TestAdminAPINeedsTheAdminKey(t *testing.T) {
+	x := newExchange(t)
+	const path, body = "/api/admin/fast-mode", `{"multiplier":2}`
+	for _, header := range []string{"X-API-Key", "X-Admin-Key"} {
+		if got := x.status("POST", path, header, x.bank.APIKey, body); got != http.StatusUnauthorized {
+			t.Errorf("bank key in %s: got %d, want 401", header, got)
+		}
+	}
+	if got := x.status("POST", path, "X-Admin-Key", adminKey, body); got != http.StatusOK {
+		t.Errorf("admin key: got %d, want 200", got)
+	}
+}
+
+func TestOnlyTheOwnerCanDeactivateAnExchange(t *testing.T) {
+	x := newExchange(t)
+	other := testutil.Bank(t, x.db, "other")
+	exch := model.ExternalExchange{Name: "Ours", BaseURL: "http://ours", Source: "bank", BankID: &x.bank.ID, ProtocolKey: "k", Active: true}
+	if err := x.db.Create(&exch).Error; err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("/api/exchanges/external/%d", exch.ID)
+
+	if got := x.status("DELETE", path, "X-API-Key", other.APIKey, ""); got != http.StatusNotFound {
+		t.Errorf("another bank got %d, want 404", got)
+	}
+	x.db.First(&exch, exch.ID)
+	if !exch.Active {
+		t.Error("another bank deactivated the exchange")
+	}
+	if got := x.status("DELETE", path, "X-API-Key", x.bank.APIKey, ""); got != http.StatusOK {
+		t.Errorf("the owner got %d, want 200", got)
+	}
+	x.db.First(&exch, exch.ID)
+	if exch.Active {
+		t.Error("the owner could not deactivate the exchange")
+	}
+	if got := x.status("DELETE", fmt.Sprintf("/api/admin/exchanges/external/%d", exch.ID), "X-Admin-Key", adminKey, ""); got != http.StatusOK {
+		t.Errorf("the operator got %d, want 200", got)
+	}
+}
+
+func TestExternalExchangeNeedsAnHTTPAddress(t *testing.T) {
+	x := newExchange(t)
+	for url, want := range map[string]int{
+		"file:///etc/passwd": http.StatusBadRequest,
+		"bank.example":       http.StatusBadRequest,
+		"http://bank:8080":   http.StatusCreated,
+	} {
+		body := fmt.Sprintf(`{"name":"B","base_url":%q}`, url)
+		if got := x.status("POST", "/api/exchanges/register-external", "X-API-Key", x.bank.APIKey, body); got != want {
+			t.Errorf("base_url %s: got %d, want %d", url, got, want)
+		}
+	}
+}
+
+// Both transports must refuse orders that would otherwise match at any price
+// or rest on the book with a nonsensical one.
+func TestInvalidOrdersAreRejected(t *testing.T) {
+	x := newExchange(t)
+	x.quote("ask", "100", 5)
+	ws := x.dial()
+	ws.login(x.bank.APIKey)
+
+	for name, order := range map[string]string{
+		"limit without a price":      `{"ticker":"TST","direction":"buy","order_type":"limit","quantity":1}`,
+		"negative limit":             `{"ticker":"TST","direction":"sell","order_type":"limit","quantity":1,"limit_value":"-5"}`,
+		"stop without a stop price":  `{"ticker":"TST","direction":"buy","order_type":"stop","quantity":1}`,
+		"stop-limit without a limit": `{"ticker":"TST","direction":"buy","order_type":"stop_limit","quantity":1,"stop_value":"90"}`,
+		"zero stop price":            `{"ticker":"TST","direction":"sell","order_type":"stop","quantity":1,"stop_value":"0"}`,
+		"negative quantity":          `{"ticker":"TST","direction":"buy","order_type":"market","quantity":-1}`,
+		"unknown type":               `{"ticker":"TST","direction":"buy","order_type":"iceberg","quantity":1}`,
+	} {
+		if got := x.status("POST", "/exchanges/1/protocol/orders", "X-Protocol-Key", x.bank.APIKey, order); got != http.StatusBadRequest {
+			t.Errorf("REST, %s: got %d, want 400", name, got)
+		}
+		if _, code := ws.call("place_order", json.RawMessage(order)); code != "validation_error" {
+			t.Errorf("WebSocket, %s: got error %q, want validation_error", name, code)
+		}
+	}
+	var orders int64
+	x.db.Model(&model.BankOrder{}).Count(&orders)
+	if orders != 0 {
+		t.Errorf("%d invalid orders were stored", orders)
+	}
+}

@@ -41,6 +41,16 @@ func (r *ExternalExchangeRepository) FindByBankID(bankID uint64) (*model.Externa
 	return &e, err
 }
 
-func (r *ExternalExchangeRepository) Deactivate(id uint64) error {
-	return r.db.Model(&model.ExternalExchange{}).Where("id = ?", id).Update("active", false).Error
+// Deactivate switches off an exchange. With a bank ID it touches only exchanges
+// of that bank. It returns gorm.ErrRecordNotFound if there is no such exchange.
+func (r *ExternalExchangeRepository) Deactivate(id uint64, bankID *uint64) error {
+	q := r.db.Model(&model.ExternalExchange{}).Where("id = ?", id)
+	if bankID != nil {
+		q = q.Where("bank_id = ?", *bankID)
+	}
+	result := q.Update("active", false)
+	if result.Error == nil && result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return result.Error
 }

@@ -5,9 +5,13 @@ import (
 	"log"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
+
+// writeTimeout is how long sending one message may take.
+const writeTimeout = 10 * time.Second
 
 // WSConnection represents a single authenticated WebSocket connection.
 type WSConnection struct {
@@ -51,6 +55,8 @@ func (c *WSConnection) Send(msg []byte) {
 func (c *WSConnection) WritePump() {
 	defer c.conn.Close()
 	for msg := range c.sendCh {
+		// A client that stops reading must not hold this goroutine forever.
+		_ = c.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
 		if err := c.conn.WriteMessage(websocket.TextMessage, msg); err != nil {
 			log.Printf("WARN: ws write error for bank %d: %v", c.bankID, err)
 			return

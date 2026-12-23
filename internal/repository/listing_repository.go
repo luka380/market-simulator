@@ -55,8 +55,10 @@ func (r *ListingRepository) ListPaginated(page, perPage int, filters ListingFilt
 	if filters.ExchangeID != 0 {
 		q = q.Where("exchange_id = ?", filters.ExchangeID)
 	}
-	q.Count(&total)
-	err := q.Offset((page - 1) * perPage).Limit(perPage).Find(&listings).Error
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	err := q.Order("id").Offset((page - 1) * perPage).Limit(perPage).Find(&listings).Error
 	return listings, total, err
 }
 
@@ -79,4 +81,65 @@ func (r *ListingRepository) GetDailyPrices(listingID uint64, days int) ([]model.
 	var prices []model.ListingDailyPrice
 	err := r.db.Where("listing_id = ?", listingID).Order("date DESC").Limit(days).Find(&prices).Error
 	return prices, err
+}
+
+// ListByExchange returns the listings of an exchange, of one security type
+// unless that is empty.
+func (r *ListingRepository) ListByExchange(exchangeID uint64, securityType string) ([]model.Listing, error) {
+	var listings []model.Listing
+	q := r.db.Where("exchange_id = ?", exchangeID)
+	if securityType != "" {
+		q = q.Where("security_type = ?", securityType)
+	}
+	err := q.Order("id").Find(&listings).Error
+	return listings, err
+}
+
+// securityTables maps a listing's security type to the table of the security.
+var securityTables = map[string]string{
+	"stock": "stocks", "futures": "futures_contracts", "forex": "forex_pairs", "option": "options",
+}
+
+// Tickers returns the ticker of each listing, keyed by listing ID. It needs one
+// query per security type, however many listings there are.
+func (r *ListingRepository) Tickers(listings ...model.Listing) (map[uint64]string, error) {
+	securityIDs := make(map[string][]uint64)
+	for _, l := range listings {
+		securityIDs[l.SecurityType] = append(securityIDs[l.SecurityType], l.SecurityID)
+	}
+	type security struct {
+		kind string
+		id   uint64
+	}
+	bySecurity := make(map[security]string, len(listings))
+	for kind, ids := range securityIDs {
+		table, ok := securityTables[kind]
+		if !ok {
+			continue
+		}
+		var rows []struct {
+			ID     uint64
+			Ticker string
+		}
+		if err := r.db.Table(table).Select("id, ticker").Where("id IN ?", ids).Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			bySecurity[security{kind, row.ID}] = row.Ticker
+		}
+	}
+	tickers := make(map[uint64]string, len(listings))
+	for _, l := range listings {
+		tickers[l.ID] = bySecurity[security{l.SecurityType, l.SecurityID}]
+	}
+	return tickers, nil
+}
+
+// Ticker returns the ticker of one listing, or "" if it cannot be found.
+func (r *ListingRepository) Ticker(listing *model.Listing) string {
+	tickers, err := r.Tickers(*listing)
+	if err != nil {
+		return ""
+	}
+	return tickers[listing.ID]
 }

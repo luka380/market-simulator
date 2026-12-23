@@ -30,8 +30,8 @@ func (h *BankHandler) Register(c *gin.Context) {
 	var req struct {
 		Name string `json:"name"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil || req.Name == "" {
-		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "name is required")
+	if err := c.ShouldBindJSON(&req); err != nil || req.Name == "" || len(req.Name) > 100 {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "name is required and must not exceed 100 bytes")
 		return
 	}
 

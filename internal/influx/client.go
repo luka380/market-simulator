@@ -133,7 +133,7 @@ func (c *Client) QueryCandles(listingID uint64, interval string, from, to time.T
 		return nil, fmt.Errorf("influx query: %w", err)
 	}
 
-	intervalDur, err := parseInterval(interval)
+	intervalDur, err := ParseInterval(interval)
 	if err != nil {
 		return nil, err
 	}
@@ -163,8 +163,8 @@ func (c *Client) QueryCandles(listingID uint64, interval string, from, to time.T
 	return bucketCandles(raw, from, intervalDur), nil
 }
 
-// parseInterval converts a human-readable interval string to a time.Duration.
-func parseInterval(interval string) (time.Duration, error) {
+// ParseInterval converts a human-readable interval string to a time.Duration.
+func ParseInterval(interval string) (time.Duration, error) {
 	switch interval {
 	case "1m":
 		return time.Minute, nil

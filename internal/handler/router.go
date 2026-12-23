@@ -2,8 +2,12 @@ package handler
 
 import (
 	"github.com/gin-gonic/gin"
+	"github.com/market-simulator/internal/middleware"
 	"github.com/market-simulator/internal/protocol"
 )
+
+// maxBodyBytes is far above any request of this API.
+const maxBodyBytes = 1 << 20
 
 func SetupRouter(
 	bankHandler *BankHandler,
@@ -17,8 +21,10 @@ func SetupRouter(
 	callbackHandler *protocol.CallbackHandler,
 	wsHandler *protocol.WSHandler,
 	authMiddleware gin.HandlerFunc,
+	adminMiddleware gin.HandlerFunc,
 ) *gin.Engine {
 	r := gin.Default()
+	r.Use(middleware.BodyLimit(maxBodyBytes))
 
 	// Public
 	r.POST("/api/banks/register", bankHandler.Register)
@@ -59,21 +65,22 @@ func SetupRouter(
 		api.GET("/exchanges", registryHandler.DiscoverExchanges)
 		api.POST("/exchanges/register-external", registryHandler.RegisterExternal)
 		api.DELETE("/exchanges/external/:id", registryHandler.DeactivateExternal)
+	}
 
-		// Admin
-		admin := api.Group("/admin")
-		{
-			admin.POST("/exchanges/toggle-hours", adminHandler.ToggleHours)
-			admin.POST("/simulation/speed", adminHandler.SetSpeed)
-			admin.GET("/agents", adminHandler.ListAgents)
-			admin.GET("/stats", adminHandler.GetStats)
-			admin.GET("/fast-mode", adminHandler.GetFastMode)
-			admin.POST("/fast-mode", adminHandler.SetFastMode)
-			admin.GET("/agent-external-trading", adminHandler.GetExternalTrading)
-			admin.POST("/agent-external-trading", adminHandler.SetExternalTrading)
-			admin.GET("/conservation-check", adminHandler.CheckConservation)
-			admin.POST("/exchanges/add-external", registryHandler.AdminAddExternal)
-		}
+	// Admin - needs the operator's key, a bank key is not enough
+	admin := r.Group("/api/admin", adminMiddleware)
+	{
+		admin.POST("/exchanges/toggle-hours", adminHandler.ToggleHours)
+		admin.POST("/simulation/speed", adminHandler.SetSpeed)
+		admin.GET("/agents", adminHandler.ListAgents)
+		admin.GET("/stats", adminHandler.GetStats)
+		admin.GET("/fast-mode", adminHandler.GetFastMode)
+		admin.POST("/fast-mode", adminHandler.SetFastMode)
+		admin.GET("/agent-external-trading", adminHandler.GetExternalTrading)
+		admin.POST("/agent-external-trading", adminHandler.SetExternalTrading)
+		admin.GET("/conservation-check", adminHandler.CheckConservation)
+		admin.POST("/exchanges/add-external", registryHandler.AdminAddExternal)
+		admin.DELETE("/exchanges/external/:id", registryHandler.AdminDeactivateExternal)
 	}
 
 	// Protocol API (per exchange) - authenticated

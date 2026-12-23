@@ -60,7 +60,22 @@ func (r *StockRepository) ListPaginated(page, perPage int, filters StockFilters)
 	if filters.Exchange != 0 {
 		q = q.Where("id IN (SELECT security_id FROM listings WHERE security_type = 'stock' AND exchange_id = ?)", filters.Exchange)
 	}
-	q.Count(&total)
-	err := q.Offset((page - 1) * perPage).Limit(perPage).Find(&stocks).Error
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	err := q.Order("id").Offset((page - 1) * perPage).Limit(perPage).Find(&stocks).Error
 	return stocks, total, err
+}
+
+// MapByID returns the stocks with the given IDs, keyed by ID.
+func (r *StockRepository) MapByID(ids []uint64) (map[uint64]model.Stock, error) {
+	var stocks []model.Stock
+	if err := r.db.Where("id IN ?", ids).Find(&stocks).Error; err != nil {
+		return nil, err
+	}
+	byID := make(map[uint64]model.Stock, len(stocks))
+	for _, stock := range stocks {
+		byID[stock.ID] = stock
+	}
+	return byID, nil
 }

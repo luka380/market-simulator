@@ -1,10 +1,10 @@
 package protocol
 
 import (
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
@@ -18,14 +18,10 @@ import (
 type ProviderHandler struct {
 	listingRepo  *repository.ListingRepository
 	stockRepo    *repository.StockRepository
-	futuresRepo  *repository.FuturesRepository
-	forexRepo    *repository.ForexRepository
-	optionRepo   *repository.OptionRepository
 	exchangeRepo *repository.ExchangeRepository
 	obRepo       *repository.OrderBookRepository
 	historySvc   *service.HistoryService
 	marketSvc    *service.MarketService
-	bankRepo     *repository.BankRepository
 	externalRepo *repository.ExternalExchangeRepository
 	settlements  *SettlementExecutor
 }
@@ -33,28 +29,20 @@ type ProviderHandler struct {
 func NewProviderHandler(
 	listingRepo *repository.ListingRepository,
 	stockRepo *repository.StockRepository,
-	futuresRepo *repository.FuturesRepository,
-	forexRepo *repository.ForexRepository,
-	optionRepo *repository.OptionRepository,
 	exchangeRepo *repository.ExchangeRepository,
 	obRepo *repository.OrderBookRepository,
 	historySvc *service.HistoryService,
 	marketSvc *service.MarketService,
-	bankRepo *repository.BankRepository,
 	externalRepo *repository.ExternalExchangeRepository,
 	settlements *SettlementExecutor,
 ) *ProviderHandler {
 	return &ProviderHandler{
 		listingRepo:  listingRepo,
 		stockRepo:    stockRepo,
-		futuresRepo:  futuresRepo,
-		forexRepo:    forexRepo,
-		optionRepo:   optionRepo,
 		exchangeRepo: exchangeRepo,
 		obRepo:       obRepo,
 		historySvc:   historySvc,
 		marketSvc:    marketSvc,
-		bankRepo:     bankRepo,
 		externalRepo: externalRepo,
 		settlements:  settlements,
 	}
@@ -82,30 +70,10 @@ func (h *ProviderHandler) ListStocks(c *gin.Context) {
 		return
 	}
 
-	listings, _, err := h.listingRepo.ListPaginated(1, 10000, repository.ListingFilters{
-		ExchangeID:   exchangeID,
-		SecurityType: "stock",
-	})
+	stocks, err := h.stocksOn(exchangeID)
 	if err != nil {
-		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", "failed to fetch listings")
+		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", "failed to fetch stocks")
 		return
-	}
-
-	stocks := make([]ProtocolStock, 0, len(listings))
-	for _, listing := range listings {
-		stock, err := h.stockRepo.GetByID(listing.SecurityID)
-		if err != nil {
-			continue
-		}
-		stocks = append(stocks, ProtocolStock{
-			Ticker: stock.Ticker,
-			Name:   stock.Name,
-			Price:  listing.Price,
-			High:   listing.High,
-			Low:    listing.Low,
-			Volume: listing.Volume,
-			Change: listing.Change,
-		})
 	}
 
 	middleware.ApiSuccess(c, stocks)
@@ -151,31 +119,10 @@ func (h *ProviderHandler) ListListings(c *gin.Context) {
 		return
 	}
 
-	filters := repository.ListingFilters{
-		ExchangeID:   exchangeID,
-		SecurityType: c.Query("security_type"),
-	}
-
-	listings, _, err := h.listingRepo.ListPaginated(1, 10000, filters)
+	result, err := h.listingsOn(exchangeID, c.Query("security_type"))
 	if err != nil {
 		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", "failed to fetch listings")
 		return
-	}
-
-	result := make([]ProtocolListing, 0, len(listings))
-	for _, listing := range listings {
-		pl := ProtocolListing{
-			ListingID:    listing.ID,
-			Ticker:       h.resolveTicker(listing.SecurityID, listing.SecurityType),
-			SecurityType: listing.SecurityType,
-			Price:        listing.Price,
-			High:         listing.High,
-			Low:          listing.Low,
-			Volume:       listing.Volume,
-			Change:       listing.Change,
-		}
-
-		result = append(result, pl)
 	}
 
 	middleware.ApiSuccess(c, result)
@@ -201,13 +148,13 @@ func (h *ProviderHandler) GetOrderBook(c *gin.Context) {
 		return
 	}
 
-	bids, err := h.obRepo.GetActiveBids(listingID, 100)
+	bids, err := h.obRepo.GetActiveBids(listingID, maxOrderBookDepth)
 	if err != nil {
 		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", "failed to fetch bids")
 		return
 	}
 
-	asks, err := h.obRepo.GetActiveAsks(listingID, 100)
+	asks, err := h.obRepo.GetActiveAsks(listingID, maxOrderBookDepth)
 	if err != nil {
 		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", "failed to fetch asks")
 		return
@@ -224,7 +171,7 @@ func (h *ProviderHandler) GetOrderBook(c *gin.Context) {
 	}
 
 	// Resolve ticker for response
-	ticker := h.resolveTicker(listing.SecurityID, listing.SecurityType)
+	ticker := h.listingRepo.Ticker(listing)
 
 	middleware.ApiSuccess(c, OrderBookResponse{
 		ListingID:   listingID,
@@ -282,39 +229,14 @@ func (h *ProviderHandler) GetHistory(c *gin.Context) {
 		return
 	}
 
-	interval := c.DefaultQuery("interval", "1h")
-	validIntervals := map[string]bool{"1m": true, "5m": true, "15m": true, "1h": true, "4h": true, "1d": true}
-	if !validIntervals[interval] {
-		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "interval must be 1m, 5m, 15m, 1h, 4h, or 1d")
+	candles, err := h.historySvc.GetCandles(listingID, c.Query("interval"), c.Query("from"), c.Query("to"))
+	if errors.Is(err, service.ErrInvalidHistoryRequest) {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", err.Error())
 		return
 	}
-
-	fromStr := c.Query("from")
-	toStr := c.Query("to")
-
-	var from, to time.Time
-	if fromStr == "" {
-		from = time.Now().AddDate(0, 0, -30)
-	} else {
-		from, err = time.Parse(time.RFC3339, fromStr)
-		if err != nil {
-			middleware.ApiError(c, http.StatusBadRequest, "validation_error", "from must be RFC3339 format")
-			return
-		}
-	}
-	if toStr == "" {
-		to = time.Now()
-	} else {
-		to, err = time.Parse(time.RFC3339, toStr)
-		if err != nil {
-			middleware.ApiError(c, http.StatusBadRequest, "validation_error", "to must be RFC3339 format")
-			return
-		}
-	}
-
-	candles, err := h.historySvc.GetCandles(listingID, interval, from, to)
 	if err != nil {
-		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", err.Error())
+		log.Printf("WARN: history of listing %d: %v", listingID, err)
+		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", "failed to fetch history")
 		return
 	}
 
@@ -414,7 +336,7 @@ func (h *ProviderHandler) GetReservation(c *gin.Context) {
 	ticker := ""
 	exchangeName := ""
 	if listing, lerr := h.listingRepo.GetByID(res.ListingID); lerr == nil {
-		ticker = h.resolveTicker(listing.SecurityID, listing.SecurityType)
+		ticker = h.listingRepo.Ticker(listing)
 		exchangeName = h.resolveExchangeName(listing.ExchangeID)
 	}
 
@@ -469,7 +391,7 @@ func (h *ProviderHandler) confirmAndSettle(bankID, reservationID uint64, callbac
 	}
 	ticker := ""
 	if listing, err := h.listingRepo.GetByID(res.ListingID); err == nil {
-		ticker = h.resolveTicker(listing.SecurityID, listing.SecurityType)
+		ticker = h.listingRepo.Ticker(listing)
 	}
 	settlement, err := h.settlements.CreateSettlement(&res.ID, nil, res.Direction, ticker, res.TotalQuantity, res.TotalPrice, callbackURL)
 	if err != nil {
@@ -535,35 +457,6 @@ func (h *ProviderHandler) PlaceOrder(c *gin.Context) {
 		return
 	}
 
-	// Validate direction
-	if req.Direction != "buy" && req.Direction != "sell" {
-		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "direction must be 'buy' or 'sell'")
-		return
-	}
-
-	// Validate order_type
-	validTypes := map[string]bool{"market": true, "limit": true, "stop": true, "stop_limit": true}
-	if !validTypes[req.OrderType] {
-		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "order_type must be market, limit, stop, or stop_limit")
-		return
-	}
-
-	// Validate quantity
-	if req.Quantity <= 0 {
-		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "quantity must be positive")
-		return
-	}
-
-	// Validate limit/stop requirements
-	if (req.OrderType == "limit" || req.OrderType == "stop_limit") && req.LimitValue == nil {
-		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "limit_value required for limit/stop_limit orders")
-		return
-	}
-	if (req.OrderType == "stop" || req.OrderType == "stop_limit") && req.StopValue == nil {
-		middleware.ApiError(c, http.StatusBadRequest, "validation_error", "stop_value required for stop/stop_limit orders")
-		return
-	}
-
 	// Resolve ticker to listing on this exchange
 	stock, err := h.stockRepo.FindByTicker(req.Ticker)
 	if err != nil {
@@ -585,6 +478,10 @@ func (h *ProviderHandler) PlaceOrder(c *gin.Context) {
 		StopValue:  req.StopValue,
 		AllOrNone:  req.AllOrNone,
 	})
+	if errors.Is(err, service.ErrInvalidOrder) {
+		middleware.ApiError(c, http.StatusBadRequest, "validation_error", err.Error())
+		return
+	}
 	if err != nil {
 		middleware.ApiError(c, http.StatusBadRequest, "order_failed", err.Error())
 		return
@@ -690,27 +587,53 @@ func (h *ProviderHandler) CancelOrder(c *gin.Context) {
 	middleware.ApiSuccess(c, gin.H{"status": "cancelled"})
 }
 
-// resolveTicker resolves the ticker symbol for any security type.
-func (h *ProviderHandler) resolveTicker(securityID uint64, securityType string) string {
-	switch securityType {
-	case "stock":
-		if stock, err := h.stockRepo.GetByID(securityID); err == nil {
-			return stock.Ticker
-		}
-	case "futures":
-		if fc, err := h.futuresRepo.GetByID(securityID); err == nil {
-			return fc.Ticker
-		}
-	case "forex":
-		if fp, err := h.forexRepo.GetByID(securityID); err == nil {
-			return fp.Ticker
-		}
-	case "option":
-		if opt, err := h.optionRepo.GetByID(securityID); err == nil {
-			return opt.Ticker
-		}
+// stocksOn returns every stock listed on an exchange with its current price.
+func (h *ProviderHandler) stocksOn(exchangeID uint64) ([]ProtocolStock, error) {
+	listings, err := h.listingRepo.ListByExchange(exchangeID, "stock")
+	if err != nil {
+		return nil, err
 	}
-	return ""
+	ids := make([]uint64, len(listings))
+	for i, listing := range listings {
+		ids[i] = listing.SecurityID
+	}
+	byID, err := h.stockRepo.MapByID(ids)
+	if err != nil {
+		return nil, err
+	}
+	stocks := make([]ProtocolStock, 0, len(listings))
+	for _, l := range listings {
+		stock, ok := byID[l.SecurityID]
+		if !ok {
+			continue
+		}
+		stocks = append(stocks, ProtocolStock{
+			Ticker: stock.Ticker, Name: stock.Name, Price: l.Price,
+			High: l.High, Low: l.Low, Volume: l.Volume, Change: l.Change,
+		})
+	}
+	return stocks, nil
+}
+
+// listingsOn returns the listings of an exchange, of one security type unless
+// that is empty.
+func (h *ProviderHandler) listingsOn(exchangeID uint64, securityType string) ([]ProtocolListing, error) {
+	listings, err := h.listingRepo.ListByExchange(exchangeID, securityType)
+	if err != nil {
+		return nil, err
+	}
+	tickers, err := h.listingRepo.Tickers(listings...)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]ProtocolListing, 0, len(listings))
+	for _, l := range listings {
+		result = append(result, ProtocolListing{
+			ListingID: l.ID, Ticker: tickers[l.ID], SecurityType: l.SecurityType,
+			Price: l.Price, High: l.High, Low: l.Low, Volume: l.Volume, Change: l.Change,
+		})
+	}
+	return result, nil
 }
 
 // resolveExchangeName resolves the exchange acronym for an exchange ID.

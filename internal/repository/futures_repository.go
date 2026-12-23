@@ -33,14 +33,19 @@ func (r *FuturesRepository) ListAll() ([]model.FuturesContract, error) {
 	return contracts, err
 }
 
-func (r *FuturesRepository) GetByID(id uint64) (*model.FuturesContract, error) {
-	var fc model.FuturesContract
-	err := r.db.First(&fc, id).Error
-	return &fc, err
-}
-
 func (r *FuturesRepository) Count() (int64, error) {
 	var count int64
 	err := r.db.Model(&model.FuturesContract{}).Count(&count).Error
 	return count, err
+}
+
+// ListPaginated returns one page of contracts and the total number.
+func (r *FuturesRepository) ListPaginated(page, perPage int) ([]model.FuturesContract, int64, error) {
+	contracts := []model.FuturesContract{}
+	total, err := r.Count()
+	if err != nil {
+		return nil, 0, err
+	}
+	err = r.db.Order("id").Offset((page - 1) * perPage).Limit(perPage).Find(&contracts).Error
+	return contracts, total, err
 }

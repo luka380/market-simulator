@@ -19,7 +19,6 @@ import (
 type MarketService struct {
 	engine        *orderbook.Engine
 	db            *gorm.DB
-	obRepo        *repository.OrderBookRepository
 	resRepo       *repository.ReservationRepository
 	bankOrderRepo *repository.BankOrderRepository
 	resTTL        time.Duration
@@ -28,7 +27,6 @@ type MarketService struct {
 func NewMarketService(
 	engine *orderbook.Engine,
 	db *gorm.DB,
-	obRepo *repository.OrderBookRepository,
 	resRepo *repository.ReservationRepository,
 	bankOrderRepo *repository.BankOrderRepository,
 	resTTL time.Duration,
@@ -36,7 +34,6 @@ func NewMarketService(
 	return &MarketService{
 		engine:        engine,
 		db:            db,
-		obRepo:        obRepo,
 		resRepo:       resRepo,
 		bankOrderRepo: bankOrderRepo,
 		resTTL:        resTTL,
@@ -335,6 +332,10 @@ type BankOrderResult struct {
 
 // PlaceOrder creates a BankOrder + OrderBookEntry, runs matching, records fills.
 func (s *MarketService) PlaceOrder(bankID uint64, req PlaceOrderRequest) (*BankOrderResult, error) {
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+
 	// 1. Create BankOrder record
 	bankOrder := &model.BankOrder{
 		BankID:         bankID,
@@ -536,28 +537,7 @@ func (s *MarketService) resolveListing(listingID uint64) (ticker, exchangeName s
 	if s.db.First(&listing, listingID).Error != nil {
 		return "", ""
 	}
-	switch listing.SecurityType {
-	case "stock":
-		var stock model.Stock
-		if s.db.First(&stock, listing.SecurityID).Error == nil {
-			ticker = stock.Ticker
-		}
-	case "futures":
-		var fc model.FuturesContract
-		if s.db.First(&fc, listing.SecurityID).Error == nil {
-			ticker = fc.Ticker
-		}
-	case "forex":
-		var fp model.ForexPair
-		if s.db.First(&fp, listing.SecurityID).Error == nil {
-			ticker = fp.Ticker
-		}
-	case "option":
-		var opt model.Option
-		if s.db.First(&opt, listing.SecurityID).Error == nil {
-			ticker = opt.Ticker
-		}
-	}
+	ticker = repository.NewListingRepository(s.db).Ticker(&listing)
 	var exch model.StockExchange
 	if s.db.First(&exch, listing.ExchangeID).Error == nil {
 		exchangeName = exch.Acronym

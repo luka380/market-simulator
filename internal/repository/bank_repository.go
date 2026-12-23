@@ -28,9 +28,3 @@ func (r *BankRepository) GetByID(id uint64) (*model.Bank, error) {
 	err := r.db.First(&bank, id).Error
 	return &bank, err
 }
-
-func (r *BankRepository) ListAll() ([]model.Bank, error) {
-	var banks []model.Bank
-	err := r.db.Find(&banks).Error
-	return banks, err
-}

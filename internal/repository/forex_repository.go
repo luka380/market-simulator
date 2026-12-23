@@ -32,9 +32,3 @@ func (r *ForexRepository) ListAll() ([]model.ForexPair, error) {
 	err := r.db.Find(&pairs).Error
 	return pairs, err
 }
-
-func (r *ForexRepository) GetByID(id uint64) (*model.ForexPair, error) {
-	var pair model.ForexPair
-	err := r.db.First(&pair, id).Error
-	return &pair, err
-}

@@ -106,9 +106,9 @@ func main() {
 	// Services
 	exchangeSvc := service.NewExchangeService(exchangeRepo)
 	securitySvc := service.NewSecurityService(stockRepo, futuresRepo, forexRepo, optionRepo, listingRepo)
-	listingSvc := service.NewListingService(listingRepo, stockRepo, futuresRepo, forexRepo, optionRepo, exchangeRepo)
+	listingSvc := service.NewListingService(listingRepo, exchangeRepo)
 	resTTL := time.Duration(cfg.ReservationTTLSeconds) * time.Second
-	marketSvc := service.NewMarketService(engine, db, obRepo, resRepo, bankOrderRepo, resTTL)
+	marketSvc := service.NewMarketService(engine, db, resRepo, bankOrderRepo, resTTL)
 	dailyPriceRepo := repository.NewListingDailyPriceRepository(db)
 	historySvc := service.NewHistoryService(influxClient)
 	settingRepo := repository.NewSystemSettingRepository(db)
@@ -126,7 +126,7 @@ func main() {
 
 	// Protocol components
 	settlementExecutor := protocol.NewSettlementExecutor(settlementRepo, wsManager)
-	protocolProvider := protocol.NewProviderHandler(listingRepo, stockRepo, futuresRepo, forexRepo, optionRepo, exchangeRepo, obRepo, historySvc, marketSvc, bankRepo, extExchRepo, settlementExecutor)
+	protocolProvider := protocol.NewProviderHandler(listingRepo, stockRepo, exchangeRepo, obRepo, historySvc, marketSvc, extExchRepo, settlementExecutor)
 	callbackHandler := protocol.NewCallbackHandler()
 	wsHandler := protocol.NewWSHandler(wsManager, bankRepo, protocolProvider)
 
@@ -143,12 +143,15 @@ func main() {
 	authMW := middleware.APIKeyAuth(bankRepo)
 
 	// Set up router
-	r := handler.SetupRouter(bankHandler, exchangeHandler, securityHandler, listingHandler, historyHandler, adminHandler, registryHandler, protocolProvider, callbackHandler, wsHandler, authMW)
+	r := handler.SetupRouter(bankHandler, exchangeHandler, securityHandler, listingHandler, historyHandler, adminHandler, registryHandler, protocolProvider, callbackHandler, wsHandler, authMW, middleware.AdminAuth(cfg.AdminAPIKey))
 
 	// HTTP server
 	srv := &http.Server{
 		Addr:    ":" + cfg.HTTPPort,
 		Handler: r,
+		// Slow clients must not be able to hold connections open.
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
 	}
 
 	// Start HTTP server immediately (API available while seeding runs in background)

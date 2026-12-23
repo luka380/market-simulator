@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
@@ -23,6 +24,12 @@ var upgrader = websocket.Upgrader{
 
 // authTimeout is how long a new connection may stay unauthenticated.
 const authTimeout = 10 * time.Second
+
+// maxMessageSize is the largest message a client may send, in bytes.
+const maxMessageSize = 64 << 10
+
+// maxOrderBookDepth limits the orders read per side for one book request.
+const maxOrderBookDepth = 100
 
 // WSRequest is a JSON-RPC style request from the client.
 type WSRequest struct {
@@ -92,6 +99,7 @@ func (h *WSHandler) readPump(wsConn *WSConnection) {
 		wsConn.Close()
 	}()
 
+	wsConn.conn.SetReadLimit(maxMessageSize)
 	_ = wsConn.conn.SetReadDeadline(time.Now().Add(authTimeout))
 	for {
 		_, message, err := wsConn.conn.ReadMessage()
@@ -232,25 +240,10 @@ func (h *WSHandler) handleUnsubscribe(wsConn *WSConnection, req *WSRequest) {
 // --- Market Data Methods ---
 
 func (h *WSHandler) handleListStocks(wsConn *WSConnection, req *WSRequest) {
-	listings, _, err := h.provider.listingRepo.ListPaginated(1, 1000, repository.ListingFilters{
-		ExchangeID:   wsConn.exchangeID,
-		SecurityType: "stock",
-	})
+	stocks, err := h.provider.stocksOn(wsConn.exchangeID)
 	if err != nil {
 		h.sendError(wsConn, req.ID, "internal_error", "failed to fetch stocks")
 		return
-	}
-
-	var stocks []ProtocolStock
-	for _, l := range listings {
-		stock, err := h.provider.stockRepo.GetByID(l.SecurityID)
-		if err != nil {
-			continue
-		}
-		stocks = append(stocks, ProtocolStock{
-			Ticker: stock.Ticker, Name: stock.Name, Price: l.Price,
-			High: l.High, Low: l.Low, Volume: l.Volume, Change: l.Change,
-		})
 	}
 
 	h.sendResult(wsConn, req.ID, stocks)
@@ -288,21 +281,10 @@ func (h *WSHandler) handleListListings(wsConn *WSConnection, req *WSRequest) {
 	}
 	json.Unmarshal(req.Params, &params) // optional params, ignore error
 
-	listings, _, err := h.provider.listingRepo.ListPaginated(1, 10000, repository.ListingFilters{
-		ExchangeID:   wsConn.exchangeID,
-		SecurityType: params.SecurityType,
-	})
+	result, err := h.provider.listingsOn(wsConn.exchangeID, params.SecurityType)
 	if err != nil {
 		h.sendError(wsConn, req.ID, "internal_error", "failed to fetch listings")
 		return
-	}
-
-	var result []ProtocolListing
-	for _, l := range listings {
-		result = append(result, ProtocolListing{
-			ListingID: l.ID, Ticker: h.provider.resolveTicker(l.SecurityID, l.SecurityType), SecurityType: l.SecurityType,
-			Price: l.Price, High: l.High, Low: l.Low, Volume: l.Volume, Change: l.Change,
-		})
 	}
 
 	h.sendResult(wsConn, req.ID, result)
@@ -320,6 +302,7 @@ func (h *WSHandler) handleGetOrderbook(wsConn *WSConnection, req *WSRequest) {
 	if params.Depth <= 0 {
 		params.Depth = 20
 	}
+	params.Depth = min(params.Depth, maxOrderBookDepth)
 
 	bids, _ := h.provider.obRepo.GetActiveBids(params.ListingID, params.Depth)
 	asks, _ := h.provider.obRepo.GetActiveAsks(params.ListingID, params.Depth)
@@ -351,24 +334,12 @@ func (h *WSHandler) handleGetHistory(wsConn *WSConnection, req *WSRequest) {
 		h.sendError(wsConn, req.ID, "validation_error", "listing_id required")
 		return
 	}
-	if params.Interval == "" {
-		params.Interval = "1h"
-	}
 
-	from := time.Now().AddDate(0, 0, -30)
-	to := time.Now()
-	if params.From != "" {
-		if t, err := time.Parse(time.RFC3339, params.From); err == nil {
-			from = t
-		}
+	candles, err := h.provider.historySvc.GetCandles(params.ListingID, params.Interval, params.From, params.To)
+	if errors.Is(err, service.ErrInvalidHistoryRequest) {
+		h.sendError(wsConn, req.ID, "validation_error", err.Error())
+		return
 	}
-	if params.To != "" {
-		if t, err := time.Parse(time.RFC3339, params.To); err == nil {
-			to = t
-		}
-	}
-
-	candles, err := h.provider.historySvc.GetCandles(params.ListingID, params.Interval, from, to)
 	if err != nil {
 		h.sendError(wsConn, req.ID, "internal_error", "failed to fetch history")
 		return
@@ -444,7 +415,7 @@ func (h *WSHandler) handleGetReservation(wsConn *WSConnection, req *WSRequest) {
 	ticker := ""
 	exchangeName := ""
 	if listing, lerr := h.provider.listingRepo.GetByID(res.ListingID); lerr == nil {
-		ticker = h.provider.resolveTicker(listing.SecurityID, listing.SecurityType)
+		ticker = h.provider.listingRepo.Ticker(listing)
 		exchangeName = h.provider.resolveExchangeName(listing.ExchangeID)
 	}
 
@@ -497,20 +468,6 @@ func (h *WSHandler) handlePlaceOrder(wsConn *WSConnection, req *WSRequest) {
 		h.sendError(wsConn, req.ID, "validation_error", err.Error())
 		return
 	}
-	if params.Direction != "buy" && params.Direction != "sell" {
-		h.sendError(wsConn, req.ID, "validation_error", "direction must be 'buy' or 'sell'")
-		return
-	}
-	validTypes := map[string]bool{"market": true, "limit": true, "stop": true, "stop_limit": true}
-	if !validTypes[params.OrderType] {
-		h.sendError(wsConn, req.ID, "validation_error", "invalid order_type")
-		return
-	}
-	if params.Quantity <= 0 {
-		h.sendError(wsConn, req.ID, "validation_error", "quantity must be positive")
-		return
-	}
-
 	stock, err := h.provider.stockRepo.FindByTicker(params.Ticker)
 	if err != nil {
 		h.sendError(wsConn, req.ID, "not_found", "stock not found")
@@ -529,6 +486,10 @@ func (h *WSHandler) handlePlaceOrder(wsConn *WSConnection, req *WSRequest) {
 	}
 
 	result, err := h.provider.marketSvc.PlaceOrder(wsConn.bankID, placeReq)
+	if errors.Is(err, service.ErrInvalidOrder) {
+		h.sendError(wsConn, req.ID, "validation_error", err.Error())
+		return
+	}
 	if err != nil {
 		h.sendError(wsConn, req.ID, "order_failed", err.Error())
 		return

@@ -155,6 +155,8 @@ Agents with much cash buy more and those with little sell more. The rule used to
 
 Trading days, expiry dates and opening hours follow the market clock. It starts with the real time and runs `MARKET_CLOCK_SPEED` times as fast; with 1440 a day lasts one minute. It never runs backwards, and after a restart it goes on from where it was. At midnight UTC of this clock the daily volume, high and low start again and the day's prices are stored. Futures and options that reach their settlement date are closed: open orders are cancelled, agents are paid the value in cash, and a new contract of the same kind is listed. Timeouts of reservations, settlements and orders always use real time.
 
+With `EXCHANGE_HOURS_ENABLED` agents trade on an exchange only from Monday to Friday during its local opening hours, and currency pairs around the clock on those days. Without it everything is traded all the time. Clients can always place orders.
+
 ## API
 
 Full reference: [REST API](docs/REST_API.md) and [exchange protocol](docs/PROTOCOL.md). The responses below are from a real run.

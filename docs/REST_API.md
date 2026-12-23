@@ -760,7 +760,7 @@ GET /api/admin/stats
 }
 ```
 
-`todays_volume` counts the units traded since the trading day began. Expired contracts and trades that were deleted after the retention time are not counted. The last three figures are about [external exchanges](PROTOCOL.md#8-the-simulator-as-a-client).
+`todays_volume` counts the units traded since the trading day began. Expired contracts and deleted trades are not counted; trades between agents are deleted after a day. The last three figures are about [external exchanges](PROTOCOL.md#8-the-simulator-as-a-client).
 
 ### Get Fast Mode
 

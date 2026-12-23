@@ -122,7 +122,7 @@ The program and Docker Compose read `.env`. `make env` creates it from [.env.exa
 | `AGENT_ORDER_TTL_SECONDS` | When an agent's unfilled order is cancelled; institutions wait 12 times as long | no | `300` |
 | `EXCHANGE_HOURS_ENABLED` | Trade only during each exchange's opening hours | no | `false` |
 | `MARKET_CLOCK_SPEED` | Market seconds per real second, 1 to 86400, see [Market time](#market-time) | no | `1` |
-| `RETENTION_DAYS` | Real days to keep finished orders, reservations and trades; 0 keeps them for ever | no | `30` |
+| `RETENTION_DAYS` | Real days to keep finished orders, reservations and trades of banks. What agents do among themselves is kept for a day; 0 keeps both for ever | no | `30` |
 | `SEED_STOCK_COUNT`, `SEED_AGENT_COUNT` | Size of the market, first start | no | `200`, `100` |
 | `SEED_FUTURES_COUNT`, `SEED_OPTION_STOCKS` | Futures contracts, and stocks that have options, first start | no | `34`, `30` |
 | `SEED_HISTORY_DAYS` | Days of invented price history | no | `30` |
@@ -178,11 +178,11 @@ A market order for 3 units:
 
 ```bash
 curl -X POST -H "X-API-Key: $KEY" localhost:9090/exchanges/6/protocol/orders \
-  -d '{"ticker":"ARXS","direction":"buy","order_type":"market","quantity":3}'
+  -d '{"ticker":"NTWK","direction":"buy","order_type":"market","quantity":3,"client_reference":"readme-1"}'
 ```
 
 ```json
-{"data":{"order_id":1,"status":"filled","direction":"buy","order_type":"market","ticker":"ARXS","listing_id":37,"quantity":3,"filled_quantity":3,"remaining_quantity":0,"fills":[{"price":"258.5569483","quantity":1,"total_cost":"258.5569483","filled_at":"2026-12-23T16:37:14.306552Z"},{"price":"262.34182593","quantity":2,"total_cost":"524.68365186","filled_at":"2026-12-23T16:37:14.314386Z"}],"total_filled_cost":"783.24","securities_delta":"+3","cost_delta":"-783.24"}}
+{"data":{"order_id":8,"client_reference":"readme-1","status":"filled","direction":"buy","order_type":"market","ticker":"NTWK","listing_id":12,"quantity":3,"filled_quantity":3,"remaining_quantity":0,"fills":[{"price":"581.30304618","quantity":3,"total_cost":"1743.90913854","filled_at":"2026-12-23T20:19:16.170681Z"}],"total_filled_cost":"1743.91","securities_delta":"+3","cost_delta":"-1743.91"}}
 ```
 
 ### Reserve, confirm, pay
@@ -202,17 +202,17 @@ class Client(BaseHTTPRequestHandler):
     def log_message(self, *args): pass
 HTTPServer(("", 9292), Client).serve_forever()' &
 export API=localhost:9090/exchanges/6/protocol
-curl -X POST -H "X-API-Key: $KEY" $API/reserve -d '{"ticker":"ARXS","direction":"buy","quantity":5}'
+curl -X POST -H "X-API-Key: $KEY" $API/reserve -d '{"ticker":"NTWK","direction":"buy","quantity":5}'
 ```
 
 ```json
-{"data":{"reservation_id":1,"direction":"buy","ticker":"ARXS","listing_id":37,"quantity":5,"price":"262.34182593","total_cost":"1311.70912965","expires_at":"2026-12-23T16:37:48.110041878Z","matches":[{"price":"262.34182593","quantity":5}],"securities_delta":"+5","cost_delta":"-1311.71"}}
+{"data":{"reservation_id":1,"direction":"buy","ticker":"NTWK","listing_id":12,"quantity":5,"price":"581.30304618","total_cost":"2906.5152309","expires_at":"2026-12-23T20:19:44.077207054Z","matches":[{"price":"581.30304618","quantity":5}],"securities_delta":"+5","cost_delta":"-2906.52"}}
 ```
 
 If the answer is `insufficient_quantity`, nobody is selling that many units at the moment; try again after a few ticks. Confirm with the `reservation_id` and pay the `total_cost` from your own response:
 
 ```bash
-export ID=1 COST=1311.70912965
+export ID=1 COST=2906.5152309
 curl -X POST -H "X-API-Key: $KEY" $API/reserve/$ID/confirm -d '{"callback_url":"http://host.docker.internal:9292"}'
 curl -X POST -H "X-API-Key: $KEY" $API/receive-payment \
   -d "{\"reservation_id\":$ID,\"amount\":\"$COST\",\"currency\":\"USD\",\"type\":\"payment\"}"
@@ -222,7 +222,7 @@ curl -H "X-API-Key: $KEY" $API/reserve/$ID   # "status":"confirmed"
 After the confirmation the Python program prints the delivery:
 
 ```
-/receive-stock {"reservation_id":1,"order_id":null,"settlement_id":1,"ticker":"ARXS","quantity":5,"price":"262.34182593","total_cost":"1311.70912965","type":"delivery"}
+/receive-stock {"reservation_id":1,"order_id":null,"settlement_id":1,"ticker":"NTWK","quantity":5,"price":"581.30304618","total_cost":"2906.5152309","type":"delivery"}
 ```
 
 If you do not pay within 60 seconds, the same message arrives with `"type":"reversal"`, and the reservation is `cancelled`. An order with a `callback_url` is settled in the same way after each fill.
@@ -260,10 +260,10 @@ After authenticating and subscribing with the first two messages:
 > {"id":1,"method":"authenticate","params":{"protocol_key":"ms_..."}}
 < {"id":1,"result":{"bank_id":1,"status":"authenticated"}}
 > {"id":2,"method":"subscribe","params":{"channels":["trade","price_update"],"tickers":["*"]}}
-< {"event":"trade","data":{"executed_at":"2026-12-23T16:41:48.076344503Z","listing_id":501,"price":"47.43604652","quantity":1,"ticker":"HTPX"}}
+< {"event":"trade","data":{"executed_at":"2026-12-23T20:20:36.406387134Z","listing_id":380,"price":"256.24775564","quantity":4,"ticker":"DLVX"}}
 ```
 
-A connection receives the events of its own exchange. In a test run with 5-second ticks, subscribed to everything on one exchange, it delivered 174 trades, 311 price changes and 1,142 changes of order books in a minute; about 3,000 trades happened on all exchanges in that time.
+A connection receives the events of its own exchange. In a test run with 5-second ticks, subscribed to everything on one exchange, it delivered 27 trades, 50 price changes and 363 changes of order books in a minute; about 1,400 trades happened on all exchanges in that time.
 
 ## Tests
 
@@ -303,7 +303,8 @@ TEST_POSTGRES_DSN="host=localhost port=5450 user=simulator password=$(sed -n 's/
 - Order fill messages to a `callback_url` are sent once. The settlement messages and `GET /orders/:id` do not depend on them.
 - Agents sell on an external exchange only what they bought there. Units cannot be moved between exchanges.
 - All prices are in one currency. Exchanges have a currency, but nothing is converted.
-- Price history is deleted after 90 days, finished orders and trades after `RETENTION_DAYS`. Daily prices, settled contracts and external exchanges are kept.
+- Finished orders, reservations and trades of banks are deleted after `RETENTION_DAYS`, trades between agents after a day, agents' orders that never traded after an hour, and price history after 90 days. Daily prices, settled contracts and external exchanges are kept.
+- The service needs disk space even if nobody uses it. With the default settings PostgreSQL grows by about 0.7 GB in the first day and then stays near that size, plus up to 1 GB for its log files. The price history starts with 0.35 GB and grows by about 80 MB a day, which makes 7 to 8 GB after 90 days. These figures are calculated from a run of two hours. With `RETENTION_DAYS=0` or shorter ticks it is more.
 - With a very fast market clock and many listings, a tick can take longer than its interval. The next one then starts late.
 
 ## Credits

@@ -554,10 +554,10 @@ A client (Bank B) wants to buy 50 shares of AAPL on Exchange 1.
    <- { "status": "confirmed", "settlement": "in_progress" }
 
 4. Provider calls POST https://bank-b.example.com/protocol/receive-stock
-   -> { "ticker": "AAPL", "quantity": 50, "price": "175.50", "type": "delivery" }
+   -> { "reservation_id": 7, "ticker": "AAPL", "quantity": 50, "price": "175.50", "total_cost": "8775.00", "type": "delivery" }
 
 5. Bank B calls POST /exchanges/1/protocol/receive-payment
-   -> { "amount": "8775.00", "currency": "USD", "type": "payment" }
+   -> { "reservation_id": 7, "amount": "8775.00", "currency": "USD", "type": "payment" }
 ```
 
 ### Example 2: Place a Limit Order

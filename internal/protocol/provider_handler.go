@@ -382,8 +382,11 @@ func (h *ProviderHandler) ConfirmReservation(c *gin.Context) {
 
 // recordPayment books a client's payment for a reservation it confirmed.
 func (h *ProviderHandler) recordPayment(bankID uint64, req *ReceivePaymentRequest) error {
-	if req.Type != "payment" || req.ReservationID == nil {
+	if req.Type != "payment" || (req.ReservationID == nil && req.OrderID != nil) {
 		return nil // reversals and standing orders are only acknowledged
+	}
+	if req.ReservationID == nil {
+		return errors.New("reservation_id is required, it says what is being paid")
 	}
 	if _, _, err := h.marketSvc.GetReservation(bankID, *req.ReservationID); err != nil {
 		return err

@@ -168,3 +168,15 @@ func TestReversalOverWebSocket(t *testing.T) {
 		t.Errorf("unexpected reversal: %+v", message)
 	}
 }
+
+// Accepting it would let the client believe that it has paid, until the
+// deadline takes the stock away again.
+func TestPaymentMustNameTheReservation(t *testing.T) {
+	x := newExchange(t)
+	err := protocol.NewClient(local, x.url, x.bank.APIKey).SendPayment(protocol.ReceivePaymentRequest{
+		Amount: testutil.Dec("100"), Currency: "USD", Type: "payment",
+	})
+	if err == nil {
+		t.Error("a payment for nothing was accepted")
+	}
+}

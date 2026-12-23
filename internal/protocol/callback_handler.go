@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"fmt"
 	"log"
 	"net/http"
 
@@ -18,6 +19,17 @@ func NewCallbackHandler() *CallbackHandler {
 	return &CallbackHandler{}
 }
 
+// origin names the reservation or order that a message belongs to.
+func origin(reservationID, orderID *uint64) string {
+	if reservationID != nil {
+		return fmt.Sprintf("reservation %d", *reservationID)
+	}
+	if orderID != nil {
+		return fmt.Sprintf("order %d", *orderID)
+	}
+	return "no reservation or order"
+}
+
 // ReceiveStock handles POST /protocol/receive-stock
 func (h *CallbackHandler) ReceiveStock(c *gin.Context) {
 	var req ReceiveStockRequest
@@ -27,8 +39,8 @@ func (h *CallbackHandler) ReceiveStock(c *gin.Context) {
 	}
 
 	if req.Type == "delivery" {
-		log.Printf("received stock delivery: %s x%d @ %s (reservation=%v, order=%v)",
-			req.Ticker, req.Quantity, req.Price.String(), req.ReservationID, req.OrderID)
+		log.Printf("received stock delivery: %s x%d @ %s (%s)",
+			req.Ticker, req.Quantity, req.Price.String(), origin(req.ReservationID, req.OrderID))
 	} else if req.Type == "reversal" {
 		log.Printf("received stock reversal: %s x%d", req.Ticker, req.Quantity)
 	}
@@ -45,8 +57,8 @@ func (h *CallbackHandler) ReceivePayment(c *gin.Context) {
 	}
 
 	if req.Type == "payment" {
-		log.Printf("received payment: %s %s (reservation=%v, order=%v)",
-			req.Amount.String(), req.Currency, req.ReservationID, req.OrderID)
+		log.Printf("received payment: %s %s (%s)",
+			req.Amount.String(), req.Currency, origin(req.ReservationID, req.OrderID))
 	} else if req.Type == "reversal" {
 		log.Printf("received payment reversal: %s %s", req.Amount.String(), req.Currency)
 	}

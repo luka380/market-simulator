@@ -132,6 +132,10 @@ func (h *WSHandler) readPump(wsConn *WSConnection) {
 			continue
 		}
 
+		if err := middleware.CheckJSON(message); err != nil {
+			h.sendError(wsConn, req.ID, "validation_error", err.Error())
+			continue
+		}
 		h.dispatch(wsConn, &req)
 	}
 }

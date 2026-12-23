@@ -32,7 +32,7 @@ func SetupRouter(
 	_ = r.SetTrustedProxies(nil)
 	// The ticker EUR/USD arrives as EUR%2FUSD and must stay one part of the path.
 	r.UseRawPath = true
-	r.Use(middleware.BodyLimit(maxBodyBytes))
+	r.Use(middleware.BodyLimit(maxBodyBytes), middleware.StorableText())
 
 	// Authenticated and limited per bank
 	api := r.Group("/api", authMiddleware)

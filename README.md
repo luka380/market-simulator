@@ -122,7 +122,7 @@ The program and Docker Compose read `.env`. `make env` creates it from [.env.exa
 | `AGENT_ORDER_TTL_SECONDS` | When an agent's unfilled order is cancelled; institutions wait 12 times as long | no | `300` |
 | `EXCHANGE_HOURS_ENABLED` | Trade only during each exchange's opening hours | no | `false` |
 | `MARKET_CLOCK_SPEED` | Market seconds per real second, 1 to 86400, see [Market time](#market-time) | no | `1` |
-| `RETENTION_DAYS` | Real days to keep finished orders, reservations and trades of banks. What agents do among themselves is kept for a day; 0 keeps both for ever | no | `30` |
+| `RETENTION_DAYS` | Real days to keep finished orders, reservations and trades of banks. What agents do among themselves is kept for a day. 0 keeps both for ever, except agents' orders that never traded, which are always deleted after an hour | no | `30` |
 | `SEED_STOCK_COUNT`, `SEED_AGENT_COUNT` | Size of the market, first start | no | `200`, `100` |
 | `SEED_FUTURES_COUNT`, `SEED_OPTION_STOCKS` | Futures contracts, and stocks that have options, first start | no | `34`, `30` |
 | `SEED_HISTORY_DAYS` | Days of invented price history | no | `30` |
@@ -305,7 +305,6 @@ TEST_POSTGRES_DSN="host=localhost port=5450 user=simulator password=$(sed -n 's/
 - All prices are in one currency. Exchanges have a currency, but nothing is converted.
 - Finished orders, reservations and trades of banks are deleted after `RETENTION_DAYS`, trades between agents after a day, agents' orders that never traded after an hour, and price history after 90 days. Daily prices, settled contracts and external exchanges are kept.
 - The service needs disk space even if nobody uses it. With the default settings PostgreSQL grows by about 0.7 GB in the first day and then stays near that size, plus up to 1 GB for its log files. The price history starts with 0.35 GB and grows by about 80 MB a day, which makes 7 to 8 GB after 90 days. These figures are calculated from a run of two hours. With `RETENTION_DAYS=0` or shorter ticks it is more.
-- With a very fast market clock and many listings, a tick can take longer than its interval. The next one then starts late.
 
 ## Credits
 

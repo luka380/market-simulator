@@ -41,7 +41,7 @@ Requests without a valid key receive `401 Unauthorized`.
 
 **Tickers.** Currency pairs are listed with a slash, for example `EUR/USD`. Requests may leave it out: `EURUSD` is the same.
 
-**Limits.** One order or reservation may be for at most 1,000,000 units. Prices are from 0.00000001 to 1,000,000 and are rounded to 8 decimal places. `limit_value` times `quantity` may be at most 1,000,000,000. Anything beyond is answered with `validation_error`.
+**Limits.** One order or reservation may be for at most 1,000,000 units. Prices are from 0.00000001 to 1,000,000 and are rounded to 8 decimal places. `limit_value` times `quantity` may be at most 1,000,000,000. Anything beyond is answered with `validation_error`, and so is text with a zero byte.
 
 ### 3.1 Market Data (Read-Only)
 
@@ -547,7 +547,9 @@ A settlement fails if the client cannot be reached, answers with an error, or do
 
 - the settlement moves to `settlement_failed`
 - a reservation moves to `cancelled`, and the reserved orders return to the book with the cash or units that were locked behind them
-- a trade that was made already is undone by a compensating trade. The orders lose the fill, which `GET /orders/:id` shows as a second fill with a negative quantity. An order of a client that failed is `cancelled`. An order of anyone else waits in the book again, and its owner gets an `order_status` event. Compensating trades change neither the price nor the volume of the listing, and there is no `trade` event for them
+- a trade that was made already is undone by a compensating trade. The orders lose the fill, which `GET /orders/:id` shows as a second fill with a negative quantity. An order of a client that failed is `cancelled`. An order of anyone else returns to the book, and its owner gets an `order_status` event. Compensating trades change neither the price nor the volume of the listing, and there is no `trade` event for them
+
+An order that returns to the book, after a failed settlement or because a reservation was cancelled or has expired, is matched again at once. If a fitting order arrived in the meantime, it can be filled immediately, with a new fill and, if it has a `callback_url`, a new settlement.
 
 What a client sends later is answered with `settlement_failed`.
 

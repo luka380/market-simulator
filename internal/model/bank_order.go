@@ -9,7 +9,7 @@ import (
 
 type BankOrder struct {
 	ID             uint64           `gorm:"primaryKey;autoIncrement" json:"id"`
-	BankID         uint64           `gorm:"not null;index" json:"bank_id"`
+	BankID         uint64           `gorm:"not null;index;uniqueIndex:idx_bank_orders_reference" json:"bank_id"`
 	Bank           Bank             `gorm:"foreignKey:BankID" json:"-"`
 	ListingID      uint64           `gorm:"not null;index" json:"listing_id"`
 	Listing        Listing          `gorm:"foreignKey:ListingID" json:"-"`
@@ -22,9 +22,11 @@ type BankOrder struct {
 	AllOrNone      bool             `gorm:"not null;default:false" json:"all_or_none"`
 	CallbackURL    string           `gorm:"not null;default:''" json:"-"` // called for every fill, if set
 	Status         string           `gorm:"type:varchar(10);not null;default:'active'" json:"status"`
-	Version        int64            `gorm:"not null;default:1" json:"version"`
-	CreatedAt      time.Time        `json:"created_at"`
-	UpdatedAt      time.Time        `json:"updated_at"`
+	// ClientReference is chosen by the bank, which can send the order again with it.
+	ClientReference *string   `gorm:"type:varchar(64);uniqueIndex:idx_bank_orders_reference" json:"client_reference"`
+	Version         int64     `gorm:"not null;default:1" json:"version"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 func (bo *BankOrder) BeforeUpdate(tx *gorm.DB) error {

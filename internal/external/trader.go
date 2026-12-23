@@ -57,6 +57,7 @@ type exchange interface {
 	Cancel(id uint64) error
 	PlaceOrder(protocol.OrderRequest) (*protocol.OrderResponse, error)
 	PollOrder(id uint64) (*protocol.OrderResponse, error)
+	FindOrder(reference string) (*protocol.OrderResponse, error)
 	CancelOrder(id uint64) error
 	SendPayment(protocol.ReceivePaymentRequest) error
 	DeliverStock(protocol.ReceiveStockRequest) error
@@ -366,6 +367,7 @@ func (t *Trader) placeOrder(agentID uint64, p *place, ticker, direction string, 
 	// The first fill can arrive before this answer and brings the number too.
 	answer, err := p.PlaceOrder(protocol.OrderRequest{
 		Ticker: ticker, Direction: direction, OrderType: "limit", Quantity: quantity, LimitValue: &price, CallbackURL: t.callbackURL(order.Token),
+		ClientReference: order.Token,
 	})
 	if err == nil {
 		return t.db.Model(order).Where("remote_id IS NULL").Update("remote_id", answer.OrderID).Error
@@ -373,7 +375,7 @@ func (t *Trader) placeOrder(agentID uint64, p *place, ticker, direction string, 
 	if protocol.Refused(err) {
 		return errors.Join(err, t.closeOrder(order.ID))
 	}
-	return err // it may exist; advanceOrder waits before it releases the lock
+	return err // it may exist; advanceOrder looks for it
 }
 
 // connect returns the way to an exchange: its WebSocket if it has one that

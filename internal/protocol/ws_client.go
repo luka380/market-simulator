@@ -168,6 +168,13 @@ func (c *WSClient) PollOrder(orderID uint64) (*OrderResponse, error) {
 	return r, c.request("get_order", orderParams{orderID}, r)
 }
 
+// FindOrder returns the order with a client reference, or nil if there is none.
+func (c *WSClient) FindOrder(reference string) (*OrderResponse, error) {
+	var orders []OrderResponse
+	err := c.request("list_orders", map[string]string{"client_reference": reference}, &orders)
+	return withReference(orders, reference), err
+}
+
 // CancelOrder cancels what is left of an order.
 func (c *WSClient) CancelOrder(orderID uint64) error {
 	return c.request("cancel_order", orderParams{orderID}, nil)

@@ -165,6 +165,8 @@ func (h *WSHandler) dispatch(wsConn *WSConnection, req *WSRequest) {
 		h.handleCancelReservation(wsConn, req)
 	case "place_order":
 		h.handlePlaceOrder(wsConn, req)
+	case "list_orders":
+		h.handleListOrders(wsConn, req)
 	case "get_order":
 		h.handleGetOrder(wsConn, req)
 	case "cancel_order":
@@ -431,8 +433,24 @@ func (h *WSHandler) handlePlaceOrder(wsConn *WSConnection, req *WSRequest) {
 		h.sendError(wsConn, req.ID, "validation_error", err.Error())
 		return
 	}
-	order, problem := h.provider.placeOrder(wsConn.bankID, wsConn.exchangeID, params)
+	order, _, problem := h.provider.placeOrder(wsConn.bankID, wsConn.exchangeID, params)
 	h.send(wsConn, req.ID, order, problem)
+}
+
+func (h *WSHandler) handleListOrders(wsConn *WSConnection, req *WSRequest) {
+	var params struct {
+		Status          string `json:"status"`
+		ClientReference string `json:"client_reference"`
+		Page            int    `json:"page"`
+		PerPage         int    `json:"per_page"`
+	}
+	if !h.optionalParams(wsConn, req, &params) {
+		return
+	}
+	page, perPage := middleware.ValidPage(params.Page, params.PerPage)
+	filters := repository.BankOrderFilters{Status: params.Status, ClientReference: params.ClientReference}
+	orders, _, problem := h.provider.orders(wsConn.bankID, wsConn.exchangeID, filters, page, perPage)
+	h.send(wsConn, req.ID, orders, problem)
 }
 
 func (h *WSHandler) handleGetOrder(wsConn *WSConnection, req *WSRequest) {

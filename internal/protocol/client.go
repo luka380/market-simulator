@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 )
 
 // maxResponseBytes limits what is read from another system.
@@ -53,7 +54,7 @@ func NewClient(httpClient *http.Client, baseURL, protocolKey string) *Client {
 }
 
 func (c *Client) doRequest(method, path string, body interface{}, result interface{}) error {
-	url := c.baseURL + path
+	address := c.baseURL + path
 	var reqBody io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -62,7 +63,7 @@ func (c *Client) doRequest(method, path string, body interface{}, result interfa
 		}
 		reqBody = bytes.NewReader(data)
 	}
-	req, err := http.NewRequest(method, url, reqBody)
+	req, err := http.NewRequest(method, address, reqBody)
 	if err != nil {
 		return fmt.Errorf("create request: %w", err)
 	}
@@ -156,6 +157,24 @@ func (c *Client) PollOrder(orderID uint64) (*OrderResponse, error) {
 	var r OrderResponse
 	err := c.doRequest("GET", fmt.Sprintf("/orders/%d", orderID), nil, &r)
 	return &r, err
+}
+
+// FindOrder returns the order with a client reference, or nil if there is none.
+func (c *Client) FindOrder(reference string) (*OrderResponse, error) {
+	var orders []OrderResponse
+	err := c.doRequest("GET", "/orders?client_reference="+url.QueryEscape(reference), nil, &orders)
+	return withReference(orders, reference), err
+}
+
+// withReference finds an order in a list. The other system may not know the
+// filter and return them all.
+func withReference(orders []OrderResponse, reference string) *OrderResponse {
+	for i := range orders {
+		if orders[i].ClientReference == reference {
+			return &orders[i]
+		}
+	}
+	return nil
 }
 
 // CancelOrder cancels an active order on the remote exchange.

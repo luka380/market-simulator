@@ -300,7 +300,7 @@ func TestTradeThatFailsForOthersCostsNothing(t *testing.T) {
 		silent := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 		t.Cleanup(silent.Close)
 		price := testutil.Dec("100")
-		if _, err := b.Market.PlaceOrder(testutil.Bank(t, b.db, "silent").ID, service.PlaceOrderRequest{
+		if _, _, err := b.Market.PlaceOrder(testutil.Bank(t, b.db, "silent").ID, service.PlaceOrderRequest{
 			ListingID: b.listing.ID, Direction: "sell", OrderType: "limit", Quantity: 5, LimitValue: &price, CallbackURL: silent.URL,
 		}); err != nil {
 			t.Fatal(err)
@@ -358,7 +358,7 @@ func (f *forgetful) RoundTrip(r *http.Request) (*http.Response, error) {
 	kind := r.URL.Path[strings.LastIndex(r.URL.Path, "/"):]
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err == nil && slices.Contains([]string{"/confirm", "/receive-payment", "/receive-stock"}, kind) && !f.lost[kind] {
+	if err == nil && slices.Contains([]string{"/confirm", "/receive-payment", "/receive-stock", "/orders"}, kind) && !f.lost[kind] {
 		f.lost[kind] = true
 		resp.Body.Close()
 		return nil, errors.New("the connection was lost")
@@ -387,6 +387,46 @@ func TestLostAnswersDoNotTradeTwice(t *testing.T) {
 	if got := testutil.LoadAgent(t, b.db, seller).CashBalance.String(); got != "100500" {
 		t.Errorf("the seller has %s, want 100500", got)
 	}
+	a.wantConserved()
+	b.wantConserved()
+}
+
+func TestOrderWithALostAnswerIsFoundAgain(t *testing.T) {
+	transport := &forgetful{RoundTripper: protocol.NewHTTPClient(true).Transport, lost: make(map[string]bool)}
+	a := newSimulator(t, "AAA", func(o *app.Options) { o.Callbacks.Transport = transport })
+	b := newSimulator(t, "BBB", nil)
+	a.tradeAt(b, false)
+	trader := testutil.Agent(t, a.db, "10000", 0, 0).ID
+	a.start()
+	a.External.Agents["day_trader"] = script{limit("bid", "95", 10)}
+	_ = a.External.VisitNow([]model.SimAgent{testutil.LoadAgent(t, a.db, trader)}, 1, 1)
+	if !transport.lost["/orders"] {
+		t.Fatal("the answer arrived")
+	}
+	look := func() {
+		t.Helper()
+		past := time.Now().UTC().Add(-2 * time.Minute)
+		if err := a.db.Exec("UPDATE external_orders SET created_at = ?, next_try_at = ?", past, past).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := a.External.Advance(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	look()
+	a.wantAgent(trader, "10000", "950", 0, 0) // still locked for the order
+	b.quote("ask", "95", 10)
+	a.waitTrades("settled", 1)
+	a.wantAgent(trader, "9050", "0", 10, 0)
+
+	// An order that never arrived ends, and its lock with it.
+	if err := a.db.Create(&model.ExternalOrder{AgentID: trader, ExchangeID: 1, Token: "unknown", Ticker: "BBB", Direction: "sell",
+		Price: testutil.Dec("100"), Quantity: 4, Status: model.ExternalOrderOpen, ExpiresAt: time.Now().Add(time.Hour)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	a.db.Exec("UPDATE external_holdings SET locked_quantity = 4")
+	look()
+	a.wantAgent(trader, "9050", "0", 10, 0)
 	a.wantConserved()
 	b.wantConserved()
 }

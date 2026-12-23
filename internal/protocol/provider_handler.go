@@ -259,7 +259,8 @@ func (h *ProviderHandler) CancelReservation(c *gin.Context) {
 	middleware.ApiSuccess(c, gin.H{"status": "cancelled"})
 }
 
-// PlaceOrder places a new order on the exchange.
+// PlaceOrder places a new order on the exchange. The status is 201 for a new order
+// and 200 if the bank has placed it before with the same client reference.
 // POST /exchanges/:exchange_id/protocol/orders
 func (h *ProviderHandler) PlaceOrder(c *gin.Context) {
 	exchangeID, ok := parseExchangeID(c)
@@ -271,12 +272,29 @@ func (h *ProviderHandler) PlaceOrder(c *gin.Context) {
 		middleware.ApiError(c, http.StatusBadRequest, "validation_error", err.Error())
 		return
 	}
-	order, problem := h.placeOrder(c.MustGet("bank_id").(uint64), exchangeID, req)
+	order, repeated, problem := h.placeOrder(c.MustGet("bank_id").(uint64), exchangeID, req)
+	if problem != nil || repeated {
+		respond(c, order, problem)
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{"data": order})
+}
+
+// ListOrders returns the orders of the bank on this exchange, newest first.
+// GET /exchanges/:exchange_id/protocol/orders
+func (h *ProviderHandler) ListOrders(c *gin.Context) {
+	exchangeID, ok := parseExchangeID(c)
+	if !ok {
+		return
+	}
+	page, perPage := middleware.Page(c)
+	filters := repository.BankOrderFilters{Status: c.Query("status"), ClientReference: c.Query("client_reference")}
+	orders, total, problem := h.orders(c.MustGet("bank_id").(uint64), exchangeID, filters, page, perPage)
 	if problem != nil {
 		respond(c, nil, problem)
 		return
 	}
-	c.JSON(http.StatusCreated, gin.H{"data": order})
+	middleware.ApiSuccessPaginated(c, orders, page, perPage, total)
 }
 
 // GetOrder returns details of a specific order.

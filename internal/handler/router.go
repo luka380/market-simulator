@@ -111,6 +111,7 @@ func SetupRouter(
 
 		// Trading - orders
 		proto.POST("/orders", protocolProvider.PlaceOrder)
+		proto.GET("/orders", protocolProvider.ListOrders)
 		proto.GET("/orders/:id", protocolProvider.GetOrder)
 		proto.DELETE("/orders/:id", protocolProvider.CancelOrder)
 

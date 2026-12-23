@@ -47,7 +47,7 @@ func TestConservationFollowsWhatClientsBringAndTake(t *testing.T) {
 	}
 	check("at the start", "2000000", 20)
 
-	if _, err := m.svc.PlaceOrder(m.bank.ID, service.PlaceOrderRequest{
+	if _, _, err := m.svc.PlaceOrder(m.bank.ID, service.PlaceOrderRequest{
 		ListingID: m.listing.ID, Direction: "buy", OrderType: "market", Quantity: 3}); err != nil {
 		t.Fatal(err)
 	}

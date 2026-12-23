@@ -206,7 +206,7 @@ func (m *market) place(bankID uint64, direction, orderType, limit string, qty in
 		p := testutil.Dec(limit)
 		req.LimitValue = &p
 	}
-	res, err := m.svc.PlaceOrder(bankID, req)
+	res, _, err := m.svc.PlaceOrder(bankID, req)
 	if err != nil {
 		m.t.Fatal(err)
 	}

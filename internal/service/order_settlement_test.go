@@ -24,7 +24,7 @@ func newSettlingMarket(t *testing.T) (*market, *opened) {
 func (m *market) placeSettled(bankID uint64, direction, limit string, qty int64, allOrNone bool) uint64 {
 	m.t.Helper()
 	price := testutil.Dec(limit)
-	order, err := m.svc.PlaceOrder(bankID, service.PlaceOrderRequest{
+	order, _, err := m.svc.PlaceOrder(bankID, service.PlaceOrderRequest{
 		ListingID: m.listing.ID, Direction: direction, OrderType: "limit", Quantity: qty, LimitValue: &price,
 		AllOrNone: allOrNone, CallbackURL: "http://client",
 	})
@@ -221,7 +221,7 @@ func TestAllOrNoneIsSettledAsAWhole(t *testing.T) {
 	m.quote(seller, "ask", "99", 5)
 	m.placeSettled(other.ID, "sell", "100", 5, false)
 	price := testutil.Dec("100")
-	order, err := m.svc.PlaceOrder(m.bank.ID, service.PlaceOrderRequest{
+	order, _, err := m.svc.PlaceOrder(m.bank.ID, service.PlaceOrderRequest{
 		ListingID: m.listing.ID, Direction: "buy", OrderType: "limit", Quantity: 10, LimitValue: &price, AllOrNone: true,
 	})
 	if err != nil {

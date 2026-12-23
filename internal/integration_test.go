@@ -124,7 +124,7 @@ func TestFullTradingFlow(t *testing.T) {
 		Quantity:   50,
 		LimitValue: &limitVal,
 	}
-	sellResult, err := marketSvc.PlaceOrder(bankA.ID, sellReq)
+	sellResult, _, err := marketSvc.PlaceOrder(bankA.ID, sellReq)
 	if err != nil {
 		t.Fatalf("PlaceOrder sell failed: %v", err)
 	}
@@ -243,7 +243,7 @@ func TestOrderCancellation(t *testing.T) {
 		Quantity:   100,
 		LimitValue: &limitVal,
 	}
-	result, err := marketSvc.PlaceOrder(bank.ID, req)
+	result, _, err := marketSvc.PlaceOrder(bank.ID, req)
 	if err != nil {
 		t.Fatalf("PlaceOrder failed: %v", err)
 	}

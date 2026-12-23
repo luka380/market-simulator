@@ -21,7 +21,7 @@ func (m *market) count(table any) (n int64) {
 func (m *market) buy(limit string, qty int64) uint64 {
 	m.t.Helper()
 	price := testutil.Dec(limit)
-	order, err := m.svc.PlaceOrder(m.bank.ID, service.PlaceOrderRequest{
+	order, _, err := m.svc.PlaceOrder(m.bank.ID, service.PlaceOrderRequest{
 		ListingID: m.listing.ID, Direction: "buy", OrderType: "limit", Quantity: qty, LimitValue: &price,
 	})
 	if err != nil {

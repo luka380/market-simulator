@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"errors"
+	"log"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -297,25 +298,48 @@ func settlementAnswer(err error, refused string) (*SettlementResponse, *apiError
 	return &SettlementResponse{Status: "accepted"}, nil
 }
 
-func (h *ProviderHandler) placeOrder(bankID, exchangeID uint64, req OrderRequest) (*OrderResponse, *apiError) {
+// placeOrder also reports whether the order existed already, because the bank sent
+// it again with the same reference.
+func (h *ProviderHandler) placeOrder(bankID, exchangeID uint64, req OrderRequest) (order *OrderResponse, repeated bool, problem *apiError) {
 	if req.CallbackURL != "" && !IsHTTPURL(req.CallbackURL) {
-		return nil, invalid("callback_url must be an http or https address")
+		return nil, false, invalid("callback_url must be an http or https address")
 	}
 	listing, problem := h.tradable(exchangeID, req.Ticker)
 	if problem != nil {
-		return nil, problem
+		return nil, false, problem
 	}
-	result, err := h.marketSvc.PlaceOrder(bankID, service.PlaceOrderRequest{
+	result, repeated, err := h.marketSvc.PlaceOrder(bankID, service.PlaceOrderRequest{
 		ListingID: listing.ID, Direction: req.Direction, OrderType: req.OrderType, Quantity: req.Quantity,
-		LimitValue: req.LimitValue, StopValue: req.StopValue, AllOrNone: req.AllOrNone, CallbackURL: req.CallbackURL,
+		LimitValue: req.LimitValue, StopValue: req.StopValue, AllOrNone: req.AllOrNone, CallbackURL: req.CallbackURL, ClientReference: req.ClientReference,
 	})
+	switch {
+	case errors.Is(err, service.ErrInvalidOrder):
+		return nil, false, invalid(err.Error())
+	case errors.Is(err, service.ErrReferenceConflict):
+		return nil, false, &apiError{http.StatusConflict, "reference_conflict", err.Error()}
+	case errors.Is(err, service.ErrContractExpired):
+		return nil, false, &apiError{http.StatusBadRequest, "order_failed", err.Error()}
+	case err != nil:
+		log.Printf("WARN: order of bank %d: %v", bankID, err)
+		return nil, false, &apiError{http.StatusInternalServerError, "internal_error", "the order could not be placed"}
+	}
+	return h.orderResponse(bankID, result), repeated, nil
+}
+
+// orders returns a page of a bank's orders and how many there are.
+func (h *ProviderHandler) orders(bankID, exchangeID uint64, filters repository.BankOrderFilters, page, perPage int) ([]*OrderResponse, int64, *apiError) {
+	list, total, err := h.marketSvc.ListOrders(bankID, exchangeID, filters, page, perPage)
 	if errors.Is(err, service.ErrInvalidOrder) {
-		return nil, invalid(err.Error())
+		return nil, 0, invalid(err.Error())
 	}
 	if err != nil {
-		return nil, &apiError{http.StatusBadRequest, "order_failed", err.Error()}
+		return nil, 0, &apiError{http.StatusInternalServerError, "internal_error", "failed to fetch orders"}
 	}
-	return orderResponse(result), nil
+	orders := make([]*OrderResponse, 0, len(list))
+	for i := range list {
+		orders = append(orders, h.orderResponse(bankID, &list[i]))
+	}
+	return orders, total, nil
 }
 
 func (h *ProviderHandler) order(bankID, orderID uint64) (*OrderResponse, *apiError) {
@@ -323,9 +347,7 @@ func (h *ProviderHandler) order(bankID, orderID uint64) (*OrderResponse, *apiErr
 	if err != nil {
 		return nil, notFound(err.Error())
 	}
-	answer := orderResponse(result)
-	answer.Settlements = h.settlements.States(bankID, SettlementReference{OrderID: &orderID})
-	return answer, nil
+	return h.orderResponse(bankID, result), nil
 }
 
 func (h *ProviderHandler) cancelOrder(bankID, orderID uint64) (*CancelOrderResponse, *apiError) {
@@ -341,15 +363,19 @@ func (h *ProviderHandler) cancelOrder(bankID, orderID uint64) (*CancelOrderRespo
 	}, nil
 }
 
-func orderResponse(o *service.BankOrderResult) *OrderResponse {
+func (h *ProviderHandler) orderResponse(bankID uint64, o *service.BankOrderResult) *OrderResponse {
 	fills := make([]OrderFill, 0, len(o.Fills))
 	for _, f := range o.Fills {
 		fills = append(fills, OrderFill{Price: f.Price, Quantity: f.Quantity, TotalCost: f.TotalCost, FilledAt: f.FilledAt})
 	}
-	return &OrderResponse{
-		OrderID: o.OrderID, Status: o.Status, Direction: o.Direction, OrderType: o.OrderType,
+	answer := &OrderResponse{
+		OrderID: o.OrderID, ClientReference: o.ClientReference, Status: o.Status, Direction: o.Direction, OrderType: o.OrderType,
 		Ticker: o.Ticker, ListingID: o.ListingID, Quantity: o.Quantity, FilledQuantity: o.FilledQuantity,
 		RemainingQuantity: o.RemainingQuantity, LimitValue: o.LimitValue, StopValue: o.StopValue,
 		Fills: fills, TotalFilledCost: o.TotalFilledCost, SecuritiesDelta: o.SecuritiesDelta, CostDelta: o.CostDelta,
 	}
+	if o.Settles {
+		answer.Settlements = h.settlements.States(bankID, SettlementReference{OrderID: &o.OrderID})
+	}
+	return answer
 }

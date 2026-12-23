@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/shopspring/decimal"
 
@@ -10,6 +11,9 @@ import (
 
 // ErrInvalidOrder marks an order that was refused before it reached the book.
 var ErrInvalidOrder = errors.New("invalid order")
+
+// maxReference is the length of the longest client reference.
+const maxReference = 64
 
 // Validate checks an order the same way for every transport.
 func (r PlaceOrderRequest) Validate() error {
@@ -29,6 +33,8 @@ func (r PlaceOrderRequest) Validate() error {
 		problem = "limit_value must be a positive price for limit and stop_limit orders"
 	case needsStop && !positive(r.StopValue):
 		problem = "stop_value must be a positive price for stop and stop_limit orders"
+	case len(r.ClientReference) > maxReference:
+		problem = fmt.Sprintf("client_reference must be at most %d characters", maxReference)
 	default:
 		if err := orderbook.CheckLimits(r.Quantity, r.LimitValue, r.StopValue); err != nil {
 			problem = err.Error()

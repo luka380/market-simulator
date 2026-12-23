@@ -150,7 +150,7 @@ func TestFutureIsReplacedByTheNextYearsContract(t *testing.T) {
 	}
 
 	bank := testutil.Bank(t, m.db, "bank")
-	if _, err := m.svc.PlaceOrder(bank.ID, service.PlaceOrderRequest{ListingID: old.ID, Direction: "buy", OrderType: "market", Quantity: 1}); err == nil {
+	if _, _, err := m.svc.PlaceOrder(bank.ID, service.PlaceOrderRequest{ListingID: old.ID, Direction: "buy", OrderType: "market", Quantity: 1}); err == nil {
 		t.Error("an order for the expired contract was accepted")
 	}
 	if n := m.expire(t, settlement); n != 0 {
@@ -252,7 +252,7 @@ func TestTradedContractWaitsForItsSettlement(t *testing.T) {
 	old := m.live("futures")[0]
 	m.order(t, m.agent(t, "0", old.ID, 5).ID, old.ID, "ask", "71", 5)
 	limit := testutil.Dec("71")
-	if _, err := m.svc.PlaceOrder(testutil.Bank(t, m.db, "bank").ID, service.PlaceOrderRequest{
+	if _, _, err := m.svc.PlaceOrder(testutil.Bank(t, m.db, "bank").ID, service.PlaceOrderRequest{
 		ListingID: old.ID, Direction: "buy", OrderType: "limit", Quantity: 5, LimitValue: &limit, CallbackURL: "http://client",
 	}); err != nil {
 		t.Fatal(err)
@@ -275,7 +275,7 @@ func TestBankOrdersEndWithTheContract(t *testing.T) {
 	old := m.live("futures")[0]
 	bank := testutil.Bank(t, m.db, "bank")
 	limit := testutil.Dec("60")
-	order, err := m.svc.PlaceOrder(bank.ID, service.PlaceOrderRequest{
+	order, _, err := m.svc.PlaceOrder(bank.ID, service.PlaceOrderRequest{
 		ListingID: old.ID, Direction: "buy", OrderType: "limit", Quantity: 3, LimitValue: &limit,
 	})
 	if err != nil {

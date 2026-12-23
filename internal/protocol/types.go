@@ -83,6 +83,9 @@ type OrderRequest struct {
 	StopValue   *decimal.Decimal `json:"stop_value"`
 	AllOrNone   bool             `json:"all_or_none"`
 	CallbackURL string           `json:"callback_url"`
+	// ClientReference makes it safe to send the order again: a bank has only one
+	// order with a reference.
+	ClientReference string `json:"client_reference,omitempty"`
 }
 
 type OrderFill struct {
@@ -94,6 +97,7 @@ type OrderFill struct {
 
 type OrderResponse struct {
 	OrderID           uint64           `json:"order_id"`
+	ClientReference   string           `json:"client_reference,omitempty"`
 	Status            string           `json:"status"`
 	Direction         string           `json:"direction"`
 	OrderType         string           `json:"order_type"`

@@ -458,17 +458,29 @@ func (t *Trader) advanceOrder(id uint64) {
 		if err := t.db.Model(&order).Update("next_try_at", time.Now().UTC().Add(orderCheck)).Error; err != nil {
 			return err
 		}
-		if order.RemoteID == nil {
-			if time.Since(order.CreatedAt) < orderCheck {
-				return nil
-			}
-			return t.closeOrder(id) // the exchange has never heard of it
-		}
 		ext, err := t.exchanges.GetByID(order.ExchangeID)
 		if err != nil {
 			return err
 		}
 		remote := t.connect(ext)
+		if order.RemoteID == nil {
+			if time.Since(order.CreatedAt) < orderCheck {
+				return nil
+			}
+			// The answer was lost. An exchange that refuses to search knows no
+			// references; then only a fill could tell us that the order exists.
+			found, err := remote.FindOrder(order.Token)
+			if err != nil && !protocol.Refused(err) {
+				return err
+			}
+			if found == nil {
+				return t.closeOrder(id) // the exchange has never heard of it
+			}
+			if err := t.db.Model(&order).Update("remote_id", found.OrderID).Error; err != nil {
+				return err
+			}
+			order.RemoteID = &found.OrderID
+		}
 		over := !time.Now().Before(order.ExpiresAt)
 		if over {
 			// It is refused if the order has ended, which the next answer shows.

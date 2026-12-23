@@ -14,6 +14,7 @@ import (
 	"github.com/market-simulator/internal/influx"
 )
 
+// fakeInflux answers candle queries with the points in their range.
 func fakeInflux(t *testing.T, points map[time.Time]float64) *influx.Client {
 	bounds := regexp.MustCompile(`start: ([^,]+), stop: ([^)]+)\)`)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

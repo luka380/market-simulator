@@ -247,3 +247,49 @@ func TestSeededAgentsRepeatTheirDecisions(t *testing.T) {
 		}
 	}
 }
+
+// Cash returns to the average only if those who have much of it spend it. So
+// with the same random choices, an agent with much cash has to buy more and sell
+// less than one with little.
+func TestWealthSteersCashTowardsTheAverage(t *testing.T) {
+	for name, build := range map[string]func(*rand.Rand) Agent{
+		"market_maker":   func(r *rand.Rand) Agent { return NewMarketMakerAgent(r) },
+		"day_trader":     func(r *rand.Rand) Agent { return NewDayTraderAgent(r) },
+		"institutional":  func(r *rand.Rand) Agent { return NewInstitutionalAgent(r) },
+		"trend_follower": func(r *rand.Rand) Agent { return NewTrendFollowerAgent(r) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Half of the listings rise and half fall.
+			market := map[uint64]ListingSnapshot{}
+			var holdings []model.SimAgentHolding
+			for id := uint64(1); id <= 10; id++ {
+				prices := ticks(95, 100, 40)
+				if id%2 == 0 {
+					prices = ticks(105, 100, 40)
+				}
+				market[id] = ListingSnapshot{ListingID: id, LastPrice: prices[len(prices)-1], PriceTicks: prices}
+				holdings = append(holdings, model.SimAgentHolding{ListingID: id, Quantity: 1000})
+			}
+			units := func(factor string) (bought, sold int64) {
+				agent := average(name)
+				agent.CashBalance = agent.CashBalance.Mul(dec(factor))
+				impl := build(rng())
+				for range 2000 {
+					for _, a := range impl.Decide(agent, holdings, market, 1) {
+						if a.Direction == "bid" {
+							bought += a.Quantity
+						} else {
+							sold += a.Quantity
+						}
+					}
+				}
+				return bought, sold
+			}
+			richBuys, richSells := units("3")
+			poorBuys, poorSells := units("0.33")
+			if richBuys <= poorBuys || richSells >= poorSells {
+				t.Errorf("much cash: %d bought, %d sold; little cash: %d bought, %d sold", richBuys, richSells, poorBuys, poorSells)
+			}
+		})
+	}
+}

@@ -17,9 +17,9 @@ func sortedIDs[V any](m map[uint64]V) []uint64 {
 
 // WealthBias returns a value between -1.0 and 1.0 indicating how wealthy the
 // agent is relative to their archetype's expected cash range.
-// Positive = wealthier than average (should sell more / buy less)
-// Negative = poorer than average (should buy less / sell more)
-// This creates mean reversion in agent wealth.
+// Positive = more cash than average (should buy more / sell less)
+// Negative = less cash than average (should sell more / buy less)
+// Buying is what spends cash, so this lets cash return to the average.
 func WealthBias(agent *model.SimAgent) float64 {
 	// Midpoint cash by archetype
 	midpoints := map[string]float64{
@@ -39,8 +39,8 @@ func WealthBias(agent *model.SimAgent) float64 {
 	ratio := cash / mid
 
 	// Clamp to [-1, 1] range using tanh-like mapping
-	// ratio=2 → bias≈0.5 (moderately wealthy, sell more)
-	// ratio=0.5 → bias≈-0.5 (moderately poor, sell less)
+	// ratio=2 → bias≈0.5 (moderately wealthy, buy more)
+	// ratio=0.5 → bias≈-0.5 (moderately poor, sell more)
 	// ratio=1 → bias≈0 (normal)
 	bias := (ratio - 1.0) / (ratio + 1.0)
 	if bias > 1.0 {

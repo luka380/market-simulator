@@ -100,14 +100,13 @@ func (a *MarketMakerAgent) Decide(
 			continue
 		}
 
-		// Wealth bias: wealthy agents sell more, poor agents buy more
+		// Wealth bias: agents with much cash buy more, those with little sell more
 		bias := WealthBias(agent)
 
 		// 15% chance: place a market order to cross the spread and create a trade
 		if a.rng.Intn(100) < 15 {
 			crossQty := int64(1 + a.rng.Intn(5))
-			// Wealthy agents more likely to sell (spend down), poor agents more likely to buy
-			sellChance := 50 + int(bias*40) // 50% base, +/-40% based on wealth
+			sellChance := 50 - int(bias*40) // 50% base, +/-40% based on wealth
 			if a.rng.Intn(100) < sellChance && availableQty > 0 {
 				// Market sell
 				if crossQty > availableQty {
@@ -134,13 +133,13 @@ func (a *MarketMakerAgent) Decide(
 		bidQtyAdj := qty
 		askQtyAdj := askQty
 		if bias > 0 {
-			// Wealthy: increase ask quantity, decrease bid quantity
-			askQtyAdj = int64(float64(askQty) * (1.0 + bias))
-			bidQtyAdj = int64(float64(qty) * (1.0 - bias*0.5))
+			// Wealthy: increase bid quantity, decrease ask quantity
+			bidQtyAdj = int64(float64(qty) * (1.0 + bias))
+			askQtyAdj = int64(float64(askQty) * (1.0 - bias*0.5))
 		} else if bias < 0 {
-			// Poor: decrease ask quantity, increase bid quantity
-			askQtyAdj = int64(float64(askQty) * (1.0 + bias*0.5))
-			bidQtyAdj = int64(float64(qty) * (1.0 - bias))
+			// Poor: decrease bid quantity, increase ask quantity
+			bidQtyAdj = int64(float64(qty) * (1.0 + bias*0.5))
+			askQtyAdj = int64(float64(askQty) * (1.0 - bias))
 		}
 		if bidPrice.IsPositive() {
 			bidQtyAdj = min(bidQtyAdj, agent.AvailableCash().Div(bidPrice).IntPart())

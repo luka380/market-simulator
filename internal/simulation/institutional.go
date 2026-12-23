@@ -95,12 +95,12 @@ func (a *InstitutionalAgent) Decide(agent *model.SimAgent, holdings []model.SimA
 			}
 		}
 
-		// Apply wealth bias: wealthy agents shift toward selling, poor toward buying
+		// Apply wealth bias: much cash shifts agents toward buying, little toward selling
 		bias := WealthBias(agent)
-		if bias > 0.2 && direction == "bid" && a.rng.Float64() < float64(bias)*0.6 {
-			direction = "ask"
-		} else if bias < -0.2 && direction == "ask" && a.rng.Float64() < float64(-bias)*0.6 {
+		if bias > 0.2 && direction == "ask" && a.rng.Float64() < bias*0.6 {
 			direction = "bid"
+		} else if bias < -0.2 && direction == "bid" && a.rng.Float64() < -bias*0.6 {
+			direction = "ask"
 		}
 
 		// Large orders: 50-500 units, scaled by risk_tolerance and fast multiplier

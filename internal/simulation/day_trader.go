@@ -98,9 +98,8 @@ func (a *DayTraderAgent) Decide(agent *model.SimAgent, holdings []model.SimAgent
 
 		if lastPrice.GreaterThan(avg) {
 			// Trending up: normally buy
-			// But wealthy agents sometimes sell instead to distribute wealth
-			if bias > 0.3 && a.rng.Float64() < float64(bias)*0.5 {
-				// Wealthy: sell some holdings instead
+			// But agents with little cash sometimes sell instead to get some
+			if bias < -0.3 && a.rng.Float64() < -bias*0.5 {
 				held := holdingsMap[listingID]
 				if held > 0 {
 					sellQty := int64(math.Min(float64(held), float64(5)*fastMultiplier))
@@ -136,8 +135,8 @@ func (a *DayTraderAgent) Decide(agent *model.SimAgent, holdings []model.SimAgent
 			})
 		} else if lastPrice.LessThan(avg) {
 			// Trending down: sell if holding
-			// Poor agents sometimes skip selling to preserve cash
-			if bias < -0.3 && a.rng.Float64() < float64(-bias)*0.4 {
+			// Agents with much cash sometimes keep their units, they need no more
+			if bias > 0.3 && a.rng.Float64() < bias*0.4 {
 				continue
 			}
 			held := holdingsMap[listingID]

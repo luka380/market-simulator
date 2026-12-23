@@ -66,20 +66,15 @@ func (a *TrendFollowerAgent) Decide(agent *model.SimAgent, holdings []model.SimA
 		buyThreshold := longMA.Mul(decimal.NewFromFloat(1.0 + 0.001/fastMultiplier))
 		sellThreshold := longMA.Mul(decimal.NewFromFloat(1.0 - 0.001/fastMultiplier))
 
-		// Wealth bias: scale quantity inversely with wealth
+		// Wealth bias: agents with much cash buy more and sell less
 		bias := WealthBias(agent)
-		wealthScale := 1.0
-		if bias > 0 {
-			wealthScale = 1.0 - bias*0.5 // wealthy → smaller orders
-		} else {
-			wealthScale = 1.0 + (-bias)*0.3 // poor → slightly larger orders to recover
-		}
+		buyScale, sellScale := 1.0+bias*0.5, 1.0-bias*0.5
 
 		if shortMA.GreaterThan(buyThreshold) {
 			// Buy signal
 			buyPrice := snap.LastPrice.Mul(decimal.NewFromFloat(1.0005))
 			baseQty := int64(10 + a.rng.Intn(91)) // 10 to 100
-			qty := int64(float64(baseQty) * riskScale * fastMultiplier * wealthScale)
+			qty := int64(float64(baseQty) * riskScale * fastMultiplier * buyScale)
 			if qty < 1 {
 				qty = 1
 			}
@@ -98,7 +93,7 @@ func (a *TrendFollowerAgent) Decide(agent *model.SimAgent, holdings []model.SimA
 			}
 			sellPrice := snap.LastPrice.Mul(decimal.NewFromFloat(0.9995))
 			qty := held
-			maxQty := int64(float64(100) * fastMultiplier * wealthScale)
+			maxQty := int64(float64(100) * fastMultiplier * sellScale)
 			if maxQty < 1 {
 				maxQty = 1
 			}

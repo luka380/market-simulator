@@ -1,6 +1,7 @@
 package orderbook
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"sync"
@@ -390,24 +391,33 @@ func (e *Engine) MarketPrice(listingID uint64) (decimal.Decimal, error) {
 // UpdateListingPrice recalculates and updates a listing's price from the
 // latest trade. Called after trades execute to keep listing data current.
 func (e *Engine) UpdateListingPrice(listingID uint64, tradePrice decimal.Decimal, tradeVolume int64) error {
-	listing, err := e.listingRepo.GetByID(listingID)
-	if err != nil {
-		return err
+	// The listing's lock keeps other trades away, but the end of the trading day
+	// changes all listings at once. Losing to it once is possible, not repeatedly.
+	var err error
+	for range 3 {
+		var listing *model.Listing
+		if listing, err = e.listingRepo.GetByID(listingID); err != nil {
+			return err
+		}
+		if listing.PreviousClose.IsZero() { // never traded before
+			listing.PreviousClose = listing.Price
+		}
+		if listing.Open.IsZero() {
+			listing.Open = tradePrice
+		}
+		listing.High = decimal.Max(listing.High, tradePrice)
+		if listing.Low.IsZero() || tradePrice.LessThan(listing.Low) {
+			listing.Low = tradePrice
+		}
+		listing.Price = tradePrice
+		listing.Change = tradePrice.Sub(listing.PreviousClose)
+		listing.Volume += tradeVolume
+		listing.LastRefresh = time.Now()
+		if err = e.listingRepo.Save(listing); !errors.Is(err, repository.ErrStaleRecord) {
+			return err
+		}
 	}
-
-	newPrice := tradePrice
-	high := listing.High
-	low := listing.Low
-	if newPrice.GreaterThan(high) {
-		high = newPrice
-	}
-	if low.IsZero() || newPrice.LessThan(low) {
-		low = newPrice
-	}
-	change := newPrice.Sub(listing.Price)
-	volume := listing.Volume + tradeVolume
-
-	return e.listingRepo.UpdatePrice(listing, newPrice, high, low, change, volume)
+	return err
 }
 
 // UnlockAgentOrder releases the cash or units locked behind the open part of an

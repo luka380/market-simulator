@@ -2,7 +2,6 @@ package repository
 
 import (
 	"github.com/market-simulator/internal/model"
-	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -11,6 +10,9 @@ type ListingFilters struct {
 	SecurityType string
 	ExchangeID   uint64
 }
+
+// notExpired leaves out contracts that have reached their settlement date.
+const notExpired = "expired_at IS NULL"
 
 type ListingRepository struct {
 	db *gorm.DB
@@ -39,16 +41,17 @@ func (r *ListingRepository) FindBySecurityAndExchange(secID uint64, secType stri
 	return &listing, err
 }
 
+// ListAll returns every listing that can be traded.
 func (r *ListingRepository) ListAll() ([]model.Listing, error) {
 	var listings []model.Listing
-	err := r.db.Order("id").Find(&listings).Error
+	err := r.db.Where(notExpired).Order("id").Find(&listings).Error
 	return listings, err
 }
 
 func (r *ListingRepository) ListPaginated(page, perPage int, filters ListingFilters) ([]model.Listing, int64, error) {
 	var listings []model.Listing
 	var total int64
-	q := r.db.Model(&model.Listing{})
+	q := r.db.Model(&model.Listing{}).Where(notExpired)
 	if filters.SecurityType != "" {
 		q = q.Where("security_type = ?", filters.SecurityType)
 	}
@@ -62,18 +65,15 @@ func (r *ListingRepository) ListPaginated(page, perPage int, filters ListingFilt
 	return listings, total, err
 }
 
-func (r *ListingRepository) UpdatePrice(listing *model.Listing, price, high, low, change decimal.Decimal, volume int64) error {
-	listing.Price = price
-	listing.High = high
-	listing.Low = low
-	listing.Change = change
-	listing.Volume = volume
+// Save stores a changed listing, or returns ErrStaleRecord if another change came
+// first.
+func (r *ListingRepository) Save(listing *model.Listing) error {
 	return SaveVersioned(r.db, listing)
 }
 
 func (r *ListingRepository) ListBySecurityID(securityID uint64, securityType string) ([]model.Listing, error) {
 	var listings []model.Listing
-	err := r.db.Where("security_id = ? AND security_type = ?", securityID, securityType).Find(&listings).Error
+	err := r.db.Where(notExpired).Where("security_id = ? AND security_type = ?", securityID, securityType).Find(&listings).Error
 	return listings, err
 }
 
@@ -87,7 +87,7 @@ func (r *ListingRepository) GetDailyPrices(listingID uint64, days int) ([]model.
 // unless that is empty.
 func (r *ListingRepository) ListByExchange(exchangeID uint64, securityType string) ([]model.Listing, error) {
 	var listings []model.Listing
-	q := r.db.Where("exchange_id = ?", exchangeID)
+	q := r.db.Where(notExpired).Where("exchange_id = ?", exchangeID)
 	if securityType != "" {
 		q = q.Where("security_type = ?", securityType)
 	}

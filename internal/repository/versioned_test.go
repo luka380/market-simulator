@@ -16,12 +16,12 @@ func TestStaleListingUpdateIsRejected(t *testing.T) {
 	first, _ := repo.GetByID(id)
 	second, _ := repo.GetByID(id)
 
-	p := testutil.Dec("110")
-	if err := repo.UpdatePrice(first, p, p, p, p, 1); err != nil {
+	first.Price = testutil.Dec("110")
+	if err := repo.Save(first); err != nil {
 		t.Fatalf("first update: %v", err)
 	}
-	p = testutil.Dec("90")
-	if err := repo.UpdatePrice(second, p, p, p, p, 1); !errors.Is(err, repository.ErrStaleRecord) {
+	second.Price = testutil.Dec("90")
+	if err := repo.Save(second); !errors.Is(err, repository.ErrStaleRecord) {
 		t.Fatalf("second update: err = %v, want ErrStaleRecord", err)
 	}
 	var stored model.Listing

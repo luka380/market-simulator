@@ -1,4 +1,12 @@
-.PHONY: build run tidy docker-up docker-down docker-logs clean test download-data
+.PHONY: env build run tidy docker-up docker-down docker-logs clean test download-data
+
+# Creates .env from .env.example with random secrets; never overwrites one
+env:
+	@test ! -e .env || { echo ".env already exists, not changed"; exit 1; }
+	@umask 077; while IFS= read -r line; do case "$$line" in \
+		DB_PASSWORD=|INFLUX_TOKEN=|ADMIN_API_KEY=|INFLUX_ADMIN_PASSWORD=) echo "$$line$$(openssl rand -hex 32)";; \
+		*) echo "$$line";; esac; done < .env.example > .env
+	@echo "created .env with random secrets"
 
 build:
 	go build -o bin/market-simulator ./cmd
@@ -22,7 +30,7 @@ clean:
 	rm -rf bin/
 
 test:
-	go test ./... -v
+	go test -race ./...
 
 download-data:
 	mkdir -p data

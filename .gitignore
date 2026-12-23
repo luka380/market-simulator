@@ -13,9 +13,12 @@ vendor/
 .idea/
 *.iml
 .vscode/
+.claude/
 
 # Environment
 .env
+.env.*
+!.env.example
 
 # OS
 .DS_Store

@@ -1,9 +1,14 @@
+// Package config reads the service configuration from environment variables,
+// after loading a .env file from the working directory if there is one.
 package config
 
 import (
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/joho/godotenv"
 )
@@ -20,6 +25,7 @@ type Config struct {
 	InfluxOrg    string
 	InfluxBucket string
 
+	AdminAPIKey string
 
 	HTTPPort string
 
@@ -35,53 +41,95 @@ type Config struct {
 	SelfBaseURL string
 }
 
-func Load() *Config {
+// Load returns the configuration, or one error that lists every variable that
+// is missing or invalid. Secrets have no default value.
+func Load() (*Config, error) {
 	_ = godotenv.Load()
 
-	return &Config{
-		DBHost:     envOrDefault("DB_HOST", "localhost"),
-		DBPort:     envOrDefault("DB_PORT", "5432"),
-		DBUser:     envOrDefault("DB_USER", "simulator"),
-		DBPassword: envOrDefault("DB_PASSWORD", "REMOVED_DB_PASSWORD"),
-		DBName:     envOrDefault("DB_NAME", "market_simulator"),
+	var r reader
+	cfg := &Config{
+		DBHost:     r.text("DB_HOST", "localhost"),
+		DBPort:     r.text("DB_PORT", "5432"),
+		DBUser:     r.text("DB_USER", "simulator"),
+		DBPassword: r.secret("DB_PASSWORD"),
+		DBName:     r.text("DB_NAME", "market_simulator"),
 
-		InfluxURL:    envOrDefault("INFLUX_URL", "http://localhost:8086"),
-		InfluxToken:  envOrDefault("INFLUX_TOKEN", "REMOVED_INFLUX_TOKEN"),
-		InfluxOrg:    envOrDefault("INFLUX_ORG", "market-sim"),
-		InfluxBucket: envOrDefault("INFLUX_BUCKET", "market-data"),
+		InfluxURL:    r.text("INFLUX_URL", "http://localhost:8086"),
+		InfluxToken:  r.secret("INFLUX_TOKEN"),
+		InfluxOrg:    r.text("INFLUX_ORG", "market-sim"),
+		InfluxBucket: r.text("INFLUX_BUCKET", "market-data"),
 
-		HTTPPort:  envOrDefault("HTTP_PORT", "8080"),
+		AdminAPIKey: r.secret("ADMIN_API_KEY"),
 
-		SimulationTickSeconds: envOrDefaultInt("SIMULATION_TICK_SECONDS", 15),
-		ReservationTTLSeconds: envOrDefaultInt("RESERVATION_TTL_SECONDS", 30),
-		ExchangeHoursEnabled:  envOrDefault("EXCHANGE_HOURS_ENABLED", "false") == "true",
-		AgentOrderTTLSeconds:  envOrDefaultInt("AGENT_ORDER_TTL_SECONDS", 300),
+		HTTPPort: r.text("HTTP_PORT", "8080"),
 
-		SeedStockCount:  envOrDefaultInt("SEED_STOCK_COUNT", 200),
-		SeedAgentCount:  envOrDefaultInt("SEED_AGENT_COUNT", 100),
-		SeedHistoryDays: envOrDefaultInt("SEED_HISTORY_DAYS", 30),
+		SimulationTickSeconds: r.positive("SIMULATION_TICK_SECONDS", 15),
+		ReservationTTLSeconds: r.positive("RESERVATION_TTL_SECONDS", 30),
+		ExchangeHoursEnabled:  r.boolean("EXCHANGE_HOURS_ENABLED", false),
+		AgentOrderTTLSeconds:  r.positive("AGENT_ORDER_TTL_SECONDS", 300),
 
-		SelfBaseURL: envOrDefault("SELF_BASE_URL", "http://localhost:9090"),
+		SeedStockCount:  r.positive("SEED_STOCK_COUNT", 200),
+		SeedAgentCount:  r.positive("SEED_AGENT_COUNT", 100),
+		SeedHistoryDays: r.positive("SEED_HISTORY_DAYS", 30),
+
+		SelfBaseURL: r.text("SELF_BASE_URL", "http://localhost:9090"),
 	}
+	if len(r.problems) > 0 {
+		return nil, errors.New("invalid configuration (see .env.example): " + strings.Join(r.problems, "; "))
+	}
+	return cfg, nil
 }
 
+// DSN returns the PostgreSQL connection URL.
 func (c *Config) DSN() string {
-	return fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=disable",
-		c.DBHost, c.DBPort, c.DBUser, c.DBPassword, c.DBName)
+	return (&url.URL{
+		Scheme:   "postgres",
+		User:     url.UserPassword(c.DBUser, c.DBPassword),
+		Host:     c.DBHost + ":" + c.DBPort,
+		Path:     c.DBName,
+		RawQuery: "sslmode=disable",
+	}).String()
 }
 
-func envOrDefault(key, fallback string) string {
+// reader reads variables and collects what is wrong with them. Messages name
+// the variable but never repeat the value of a secret.
+type reader struct{ problems []string }
+
+func (r *reader) text(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
 	}
 	return fallback
 }
 
-func envOrDefaultInt(key string, fallback int) int {
-	if v := os.Getenv(key); v != "" {
-		if i, err := strconv.Atoi(v); err == nil {
-			return i
-		}
+func (r *reader) secret(key string) string {
+	v := os.Getenv(key)
+	if v == "" {
+		r.problems = append(r.problems, key+" is required")
 	}
-	return fallback
+	return v
+}
+
+func (r *reader) positive(key string, fallback int) int {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
+	}
+	i, err := strconv.Atoi(v)
+	if err != nil || i < 1 {
+		r.problems = append(r.problems, fmt.Sprintf("%s must be a positive whole number, not %q", key, v))
+	}
+	return i
+}
+
+func (r *reader) boolean(key string, fallback bool) bool {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		r.problems = append(r.problems, fmt.Sprintf("%s must be true or false, not %q", key, v))
+	}
+	return b
 }

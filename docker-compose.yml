@@ -1,14 +1,15 @@
+# Secrets come from .env (see .env.example); "make env" creates one.
 services:
   postgres:
     image: postgres:16
     environment:
-      POSTGRES_USER: simulator
-      POSTGRES_PASSWORD: REMOVED_DB_PASSWORD
-      POSTGRES_DB: market_simulator
-    ports: ["5450:5432"]
+      POSTGRES_USER: ${DB_USER:-simulator}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set it in .env or run make env}
+      POSTGRES_DB: ${DB_NAME:-market_simulator}
+    ports: ["127.0.0.1:5450:5432"]
     volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U simulator -d market_simulator"]
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -18,12 +19,17 @@ services:
     environment:
       DOCKER_INFLUXDB_INIT_MODE: setup
       DOCKER_INFLUXDB_INIT_USERNAME: admin
-      DOCKER_INFLUXDB_INIT_PASSWORD: REMOVED_INFLUX_ADMIN_PASSWORD
-      DOCKER_INFLUXDB_INIT_ORG: market-sim
-      DOCKER_INFLUXDB_INIT_BUCKET: market-data
-      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: REMOVED_INFLUX_TOKEN
-    ports: ["8086:8086"]
+      DOCKER_INFLUXDB_INIT_PASSWORD: ${INFLUX_ADMIN_PASSWORD:?set it in .env or run make env}
+      DOCKER_INFLUXDB_INIT_ORG: ${INFLUX_ORG:-market-sim}
+      DOCKER_INFLUXDB_INIT_BUCKET: ${INFLUX_BUCKET:-market-data}
+      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: ${INFLUX_TOKEN:?set it in .env or run make env}
+    ports: ["127.0.0.1:8086:8086"]
     volumes: [influxdata:/var/lib/influxdb2]
+    healthcheck:
+      test: ["CMD", "influx", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
 
   simulator:
     build: .
@@ -31,21 +37,28 @@ services:
       postgres:
         condition: service_healthy
       influxdb:
-        condition: service_started
+        condition: service_healthy
     ports: ["9090:8080"]
     environment:
       DB_HOST: postgres
       DB_PORT: 5432
-      DB_USER: simulator
-      DB_PASSWORD: REMOVED_DB_PASSWORD
-      DB_NAME: market_simulator
+      DB_USER: ${DB_USER:-simulator}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_NAME: ${DB_NAME:-market_simulator}
       INFLUX_URL: http://influxdb:8086
-      INFLUX_TOKEN: REMOVED_INFLUX_TOKEN
-      INFLUX_ORG: market-sim
-      INFLUX_BUCKET: market-data
+      INFLUX_TOKEN: ${INFLUX_TOKEN}
+      INFLUX_ORG: ${INFLUX_ORG:-market-sim}
+      INFLUX_BUCKET: ${INFLUX_BUCKET:-market-data}
+      ADMIN_API_KEY: ${ADMIN_API_KEY:?set it in .env or run make env}
       HTTP_PORT: 8080
-      SIMULATION_TICK_SECONDS: 15
-      EXCHANGE_HOURS_ENABLED: "false"
+      SELF_BASE_URL: ${SELF_BASE_URL:-http://localhost:9090}
+      SIMULATION_TICK_SECONDS: ${SIMULATION_TICK_SECONDS:-15}
+      RESERVATION_TTL_SECONDS: ${RESERVATION_TTL_SECONDS:-30}
+      AGENT_ORDER_TTL_SECONDS: ${AGENT_ORDER_TTL_SECONDS:-300}
+      EXCHANGE_HOURS_ENABLED: ${EXCHANGE_HOURS_ENABLED:-false}
+      SEED_STOCK_COUNT: ${SEED_STOCK_COUNT:-200}
+      SEED_AGENT_COUNT: ${SEED_AGENT_COUNT:-100}
+      SEED_HISTORY_DAYS: ${SEED_HISTORY_DAYS:-30}
 
 volumes:
   pgdata:

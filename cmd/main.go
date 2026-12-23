@@ -30,7 +30,10 @@ import (
 )
 
 func main() {
-	cfg := config.Load()
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatal(err)
+	}
 	log.Println("Market Simulator starting...")
 
 	// Connect to PostgreSQL

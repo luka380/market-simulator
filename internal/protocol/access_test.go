@@ -168,7 +168,7 @@ func TestOnlyTheOperatorCanRegisterABank(t *testing.T) {
 }
 
 func TestCallbackURLIsChecked(t *testing.T) {
-	x := newExchangeWith(t, settings{callbacks: protocol.NewHTTPClient(false)})
+	x := newExchangeWith(t, settings{callbacks: protocol.NewHTTPClient(false), limit: 1000})
 	x.quote("ask", "100", 1)
 	inside := newCounterparty(t, http.StatusOK) // listens on 127.0.0.1
 	ws := x.dial()
@@ -200,5 +200,43 @@ func TestCallbackURLIsChecked(t *testing.T) {
 	x.waitSettlement(res.ReservationID, "settlement_failed")
 	if n := inside.calls(); n != 0 {
 		t.Errorf("%d requests reached a server on a loopback address", n)
+	}
+}
+
+func TestRequestsAreLimitedPerBankAndAddress(t *testing.T) {
+	const limit = 3
+	x := newExchangeWith(t, settings{callbacks: local, limit: limit})
+	other := testutil.Bank(t, x.db, "other")
+	const me, stats = "/api/banks/me", "/api/admin/stats"
+	exhaust := func(who, path, header, key string, want int) {
+		t.Helper()
+		for i := range limit {
+			if got := x.status("GET", path, header, key, ""); got != want {
+				t.Errorf("%s, request %d: got %d, want %d", who, i+1, got, want)
+			}
+		}
+		if got := x.status("GET", path, header, key, ""); got != http.StatusTooManyRequests {
+			t.Errorf("%s, request over the limit: got %d, want 429", who, got)
+		}
+	}
+	exhaust("first bank", me, "X-API-Key", x.bank.APIKey, http.StatusOK)
+	if got := x.status("GET", "/exchanges/1/protocol/stocks", "X-Protocol-Key", x.bank.APIKey, ""); got != http.StatusTooManyRequests {
+		t.Errorf("protocol API: got %d, want 429, both APIs share the limit", got)
+	}
+	exhaust("second bank", me, "X-API-Key", other.APIKey, http.StatusOK)
+	exhaust("address with a wrong key", me, "X-API-Key", "ms_wrong", http.StatusUnauthorized)
+
+	// The address has used up its requests, whatever it tries next.
+	for _, try := range []struct{ method, path, header, value string }{
+		{"GET", me, "X-API-Key", "ms_another_guess"},
+		{"GET", me, "X-Forwarded-For", "203.0.113.9"},
+		{"GET", stats, "X-Admin-Key", "guess"},
+		{"POST", "/api/banks/register", "X-Admin-Key", "guess"},
+		{"POST", "/protocol/receive-stock", "X-Api-Key", ""},
+		{"GET", "/exchanges/1/protocol/ws", "X-Api-Key", ""},
+	} {
+		if got := x.status(try.method, try.path, try.header, try.value, ""); got != http.StatusTooManyRequests {
+			t.Errorf("%s with %s: got %d, want 429", try.path, try.header, got)
+		}
 	}
 }

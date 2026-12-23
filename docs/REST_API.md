@@ -26,6 +26,8 @@ X-Admin-Key: <admin_api_key>
 
 `per_page` is capped at 500 and a request body at 1 MB.
 
+Each bank may send 600 requests per minute (`RATE_LIMIT_PER_MINUTE`) to this API and the protocol API together. Requests without a valid bank key, including admin requests and opening a WebSocket, share one limit of the same size per IP address (per /64 network for IPv6). Above the limit the answer is `429` with the code `rate_limited`, and the `Retry-After` header holds the seconds to wait. Messages on an open WebSocket are not counted. `X-Forwarded-For` is ignored, so clients behind one reverse proxy share an address.
+
 ## Response Format
 
 **Success:**

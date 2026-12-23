@@ -145,10 +145,11 @@ func main() {
 	registryHandler := handler.NewExchangeRegistryHandler(extExchRepo, exchangeRepo, cfg.SelfBaseURL)
 
 	// Auth middleware
-	authMW := middleware.APIKeyAuth(bankRepo)
+	limiter := middleware.NewRateLimiter(cfg.RateLimitPerMinute)
+	authMW := middleware.APIKeyAuth(bankRepo, limiter)
 
 	// Set up router
-	r := handler.SetupRouter(bankHandler, exchangeHandler, securityHandler, listingHandler, historyHandler, adminHandler, registryHandler, protocolProvider, callbackHandler, wsHandler, authMW, middleware.AdminAuth(cfg.AdminAPIKey))
+	r := handler.SetupRouter(bankHandler, exchangeHandler, securityHandler, listingHandler, historyHandler, adminHandler, registryHandler, protocolProvider, callbackHandler, wsHandler, authMW, middleware.AdminAuth(cfg.AdminAPIKey), limiter)
 
 	// HTTP server
 	srv := &http.Server{

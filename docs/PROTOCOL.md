@@ -512,6 +512,7 @@ All errors follow the standard envelope:
 | `cancel_failed`     | 400         | Reservation or order could not be cancelled    |
 | `order_failed`      | 400         | Order could not be placed                      |
 | `unauthorized`      | 401         | Missing or invalid X-Protocol-Key              |
+| `rate_limited`      | 429         | Too many requests; wait as long as `Retry-After` says |
 | `internal_error`    | 500         | Server-side error                              |
 
 ---

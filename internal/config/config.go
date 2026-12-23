@@ -42,6 +42,8 @@ type Config struct {
 
 	// AllowPrivateCallbacks permits calls to private and loopback addresses.
 	AllowPrivateCallbacks bool
+	// RateLimitPerMinute is how many requests a bank or address may send.
+	RateLimitPerMinute int
 }
 
 // Load returns the configuration, or one error that lists every variable that
@@ -78,6 +80,7 @@ func Load() (*Config, error) {
 		SelfBaseURL: r.text("SELF_BASE_URL", "http://localhost:9090"),
 
 		AllowPrivateCallbacks: r.boolean("ALLOW_PRIVATE_CALLBACKS", false),
+		RateLimitPerMinute:    r.positive("RATE_LIMIT_PER_MINUTE", 600),
 	}
 	if len(r.problems) > 0 {
 		return nil, errors.New("invalid configuration (see .env.example): " + strings.Join(r.problems, "; "))

@@ -1,27 +1,39 @@
 package middleware
 
 import (
+	"strconv"
+
 	"github.com/gin-gonic/gin"
 	"github.com/market-simulator/internal/repository"
 )
 
 // APIKeyAuth identifies the calling bank by its API key. Exchanges speaking the
 // inter-exchange protocol send the same key as X-Protocol-Key.
-func APIKeyAuth(bankRepo *repository.BankRepository) gin.HandlerFunc {
+//
+// Requests with a valid key count towards the limit of that bank, so banks
+// behind one address do not share a limit. All others count per address.
+func APIKeyAuth(bankRepo *repository.BankRepository, limiter *RateLimiter) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		reject := func(message string) {
+			if limiter.allow(c, ipClient(c)) {
+				ApiError(c, 401, "unauthorized", message)
+				c.Abort()
+			}
+		}
 		key := c.GetHeader("X-API-Key")
 		if key == "" {
 			key = c.GetHeader("X-Protocol-Key")
 		}
 		if key == "" {
-			ApiError(c, 401, "unauthorized", "missing X-API-Key or X-Protocol-Key header")
-			c.Abort()
+			reject("missing X-API-Key or X-Protocol-Key header")
 			return
 		}
 		bank, err := bankRepo.FindByAPIKey(key)
 		if err != nil {
-			ApiError(c, 401, "unauthorized", "invalid API key")
-			c.Abort()
+			reject("invalid API key")
+			return
+		}
+		if !limiter.allow(c, "bank:"+strconv.FormatUint(bank.ID, 10)) {
 			return
 		}
 		c.Set("bank_id", bank.ID)

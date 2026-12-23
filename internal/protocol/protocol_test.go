@@ -51,16 +51,18 @@ type exchange struct {
 // settings are the parts of the configuration that tests change.
 type settings struct {
 	callbacks *http.Client
+	limit     int
 }
 
 func newExchange(t *testing.T) *exchange {
 	t.Helper()
-	return newExchangeWith(t, settings{callbacks: local})
+	return newExchangeWith(t, settings{callbacks: local, limit: 100_000})
 }
 
 func newExchangeWith(t *testing.T, s settings) *exchange {
 	t.Helper()
 	db := testutil.NewDB(t)
+	limiter := middleware.NewRateLimiter(s.limit)
 	listingRepo, stockRepo := repository.NewListingRepository(db), repository.NewStockRepository(db)
 	futuresRepo, forexRepo := repository.NewFuturesRepository(db), repository.NewForexRepository(db)
 	optionRepo, exchangeRepo := repository.NewOptionRepository(db), repository.NewExchangeRepository(db)
@@ -82,7 +84,7 @@ func newExchangeWith(t *testing.T, s settings) *exchange {
 		handler.NewListingHandler(listingSvc), handler.NewHistoryHandler(historySvc),
 		handler.NewAdminHandler(service.NewAdminService(db, repository.NewSystemSettingRepository(db), agentRepo)),
 		handler.NewExchangeRegistryHandler(extRepo, exchangeRepo, "http://self"),
-		provider, protocol.NewCallbackHandler(), protocol.NewWSHandler(manager, bankRepo, provider), middleware.APIKeyAuth(bankRepo), middleware.AdminAuth(adminKey))
+		provider, protocol.NewCallbackHandler(), protocol.NewWSHandler(manager, bankRepo, provider), middleware.APIKeyAuth(bankRepo, limiter), middleware.AdminAuth(adminKey), limiter)
 	srv := httptest.NewServer(router)
 	t.Cleanup(srv.Close)
 

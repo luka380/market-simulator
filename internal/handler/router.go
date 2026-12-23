@@ -22,11 +22,15 @@ func SetupRouter(
 	wsHandler *protocol.WSHandler,
 	authMiddleware gin.HandlerFunc,
 	adminMiddleware gin.HandlerFunc,
+	limiter *middleware.RateLimiter,
 ) *gin.Engine {
 	r := gin.Default()
+	// Without this, anyone could choose the address they are limited by with an
+	// X-Forwarded-For header.
+	_ = r.SetTrustedProxies(nil)
 	r.Use(middleware.BodyLimit(maxBodyBytes))
 
-	// Authenticated
+	// Authenticated and limited per bank
 	api := r.Group("/api", authMiddleware)
 	{
 		// Bank info
@@ -64,9 +68,13 @@ func SetupRouter(
 		api.DELETE("/exchanges/external/:id", registryHandler.DeactivateExternal)
 	}
 
+	// Everything below without a bank key is limited per address. For the admin
+	// routes the limit comes first, so that the key cannot be guessed quickly.
+	perIP := limiter.PerIP()
+
 	// Admin - needs the operator's key, a bank key is not enough
-	r.POST("/api/banks/register", adminMiddleware, bankHandler.Register)
-	admin := r.Group("/api/admin", adminMiddleware)
+	r.POST("/api/banks/register", perIP, adminMiddleware, bankHandler.Register)
+	admin := r.Group("/api/admin", perIP, adminMiddleware)
 	{
 		admin.POST("/exchanges/toggle-hours", adminHandler.ToggleHours)
 		admin.POST("/simulation/speed", adminHandler.SetSpeed)
@@ -107,10 +115,10 @@ func SetupRouter(
 	}
 
 	// WebSocket clients authenticate with their first message, not with a header
-	r.GET("/exchanges/:exchange_id/protocol/ws", wsHandler.HandleUpgrade)
+	r.GET("/exchanges/:exchange_id/protocol/ws", perIP, wsHandler.HandleUpgrade)
 
 	// Protocol callbacks (this service as client)
-	callbacks := r.Group("/protocol")
+	callbacks := r.Group("/protocol", perIP)
 	{
 		callbacks.POST("/receive-stock", callbackHandler.ReceiveStock)
 		callbacks.POST("/receive-payment", callbackHandler.ReceivePayment)

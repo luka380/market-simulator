@@ -35,6 +35,7 @@ func TestInvalidValuesAreRejected(t *testing.T) {
 		"RESERVATION_TTL_SECONDS": "soon",
 		"EXCHANGE_HOURS_ENABLED":  "maybe",
 		"ALLOW_PRIVATE_CALLBACKS": "10.0.0.0/8",
+		"RATE_LIMIT_PER_MINUTE":   "0",
 	} {
 		t.Run(key, func(t *testing.T) {
 			setSecrets(t)
@@ -54,7 +55,7 @@ func TestDefaultsAndDSNEscaping(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.SimulationTickSeconds != 15 || cfg.ExchangeHoursEnabled || cfg.AllowPrivateCallbacks {
+	if cfg.SimulationTickSeconds != 15 || cfg.ExchangeHoursEnabled || cfg.AllowPrivateCallbacks || cfg.RateLimitPerMinute != 600 {
 		t.Errorf("unexpected defaults: %+v", cfg)
 	}
 	dsn, err := url.Parse(cfg.DSN())

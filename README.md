@@ -60,18 +60,18 @@ docker compose logs -f simulator
 
 The API answers at `http://localhost:9090` right away. The first start also creates the market and 30 days of price history, which takes a minute or two; trading begins after the log line `simulation loop started`.
 
-Register a client and look around:
-
-```bash
-curl -X POST localhost:9090/api/banks/register -H 'Content-Type: application/json' -d '{"name":"Demo Bank"}'
-export KEY=ms_...             # api_key from the response
-curl -H "X-API-Key: $KEY" "localhost:9090/api/market/listings?security_type=stock&per_page=5"
-```
-
-To speed the market up, use the admin key from `.env`:
+Register a client with the admin key from `.env` and look around:
 
 ```bash
 export ADMIN_KEY=$(sed -n 's/^ADMIN_API_KEY=//p' .env)
+curl -X POST -H "X-Admin-Key: $ADMIN_KEY" localhost:9090/api/banks/register -d '{"name":"Demo Bank"}'
+export KEY=ms_...             # api_key from the response, which is shown only once
+curl -H "X-API-Key: $KEY" "localhost:9090/api/market/listings?security_type=stock&per_page=5"
+```
+
+To speed the market up:
+
+```bash
 curl -X POST -H "X-Admin-Key: $ADMIN_KEY" localhost:9090/api/admin/simulation/speed -d '{"tick_seconds":5}'
 curl -X POST -H "X-Admin-Key: $ADMIN_KEY" localhost:9090/api/admin/fast-mode -d '{"multiplier":5}'
 ```
@@ -103,6 +103,9 @@ The program and Docker Compose read `.env`. `make env` creates it from [.env.exa
 | `SELF_BASE_URL` | Address of this service as others see it | no | `http://localhost:9090` |
 | `SIMULATION_TICK_SECONDS` | Time between two rounds of trading | no | `15` |
 | `RESERVATION_TTL_SECONDS` | How long a reservation is held | no | `30` |
+| `SETTLEMENT_TIMEOUT_SECONDS` | How long a client has to pay after it confirmed, at least 15 | no | `60` |
+| `RATE_LIMIT_PER_MINUTE` | REST requests per minute for each bank, and for each address without a bank key | no | `600` |
+| `ALLOW_PRIVATE_CALLBACKS` | Let the simulator call banks on private and loopback addresses; for local development only | no | `false` |
 | `AGENT_ORDER_TTL_SECONDS` | When an agent's unfilled order is cancelled | no | `300` |
 | `EXCHANGE_HOURS_ENABLED` | Trade only during each exchange's opening hours | no | `false` |
 | `SEED_STOCK_COUNT`, `SEED_AGENT_COUNT` | Size of the market, first start | no | `200`, `100` |
@@ -123,7 +126,7 @@ Each tick, about a fifth of the agents look at the market and place orders:
 
 An order is matched against the best price on the other side, and among equal prices against the oldest order. The trade happens at the price of the order that was already waiting. In one database transaction the engine stores the trade, moves cash and units, releases what was locked and updates the listing. Then the feed announces it.
 
-Agents cannot spend cash or sell units they do not have: a limit order locks its cost or its units until it is filled or cancelled. Trades between agents therefore never create or destroy money. Banks are the exception, because their accounts live in their own systems. In a test run, a bank bought 5 and 3 units for 1318.2770884 and 790.96625304. The agents' cash rose by exactly 2109.24334144 and their holdings fell by 8.
+Agents cannot spend cash or sell units they do not have: a limit order locks its cost or its units until it is filled or cancelled. Trades between agents therefore never create or destroy money. Banks are the exception, because their accounts live in their own systems. In a test run, a bank bought 5 and 3 units for 1334.84198305 and 800.90518983. The agents' cash rose by exactly 2135.74717288 and their holdings fell by 8.
 
 ## API
 
@@ -131,11 +134,11 @@ Full reference: [REST API](docs/REST_API.md) and [exchange protocol](docs/PROTOC
 
 | | |
 |---|---|
-| `POST /api/banks/register` | Get an API key |
+| `POST /api/banks/register` | Create a client and its API key; needs `X-Admin-Key` |
 | `GET /api/market/listings`, `/stocks`, `/futures`, `/forex`, `/options`, `/exchanges` | Market data |
 | `GET /api/market/listings/:id/history?interval=1h` | Candles from 1 minute to 1 day |
 | `GET /exchanges/:id/protocol/listings/:listing_id/orderbook` | Order book |
-| `POST /exchanges/:id/protocol/reserve`, then `/reserve/:id/confirm` or `/cancel` | Two-step trading |
+| `POST /exchanges/:id/protocol/reserve`, then `/reserve/:id/confirm` or `/cancel` | Two-step trading, see below |
 | `POST`, `GET`, `DELETE /exchanges/:id/protocol/orders` | Orders that wait in the book |
 | `WS /exchanges/:id/protocol/ws` | All protocol calls plus live events |
 | `/api/admin/...` | Speed, opening hours, statistics; needs `X-Admin-Key` |
@@ -148,18 +151,46 @@ curl -X POST -H "X-API-Key: $KEY" localhost:9090/exchanges/6/protocol/orders \
 ```
 
 ```json
-{"data":{"order_id":1,"status":"filled","direction":"buy","order_type":"market","ticker":"ARXS","listing_id":37,"quantity":3,"filled_quantity":3,"remaining_quantity":0,"fills":[{"price":"263.65541768","quantity":3,"total_cost":"790.96625304","filled_at":"2026-12-23T14:16:28.858509Z"}],"total_filled_cost":"790.97"}}
+{"data":{"order_id":1,"status":"filled","direction":"buy","order_type":"market","ticker":"ARXS","listing_id":37,"quantity":3,"filled_quantity":3,"remaining_quantity":0,"fills":[{"price":"266.96839661","quantity":2,"total_cost":"533.93679322","filled_at":"2026-12-23T14:41:48.744419Z"},{"price":"266.96839661","quantity":1,"total_cost":"266.96839661","filled_at":"2026-12-23T14:41:48.749128Z"}],"total_filled_cost":"800.91"}}
 ```
 
-Reserving 5 units, confirming, and the delivery that the simulator then sent to the client's `callback_url`:
+### Reserve, confirm, pay
+
+A reservation holds a price for 30 seconds. After the client confirms, the simulator delivers the stock to the client's `callback_url` and waits up to 60 seconds for the payment. Only then is the trade made. If the delivery fails or the payment does not arrive, the reserved orders go back to the book and the client receives a reversal.
+
+To try this without writing a server, let the simulator play the client as well: it accepts deliveries at `/protocol/receive-stock`. Its own address is a loopback address, which has to be allowed first:
+
+```bash
+ALLOW_PRIVATE_CALLBACKS=true docker compose up -d   # restarts the simulator with this setting
+export API=localhost:9090/exchanges/6/protocol
+curl -X POST -H "X-API-Key: $KEY" $API/reserve -d '{"ticker":"ARXS","direction":"buy","quantity":5}'
+```
 
 ```json
-{"data":{"reservation_id":1,"direction":"buy","ticker":"ARXS","listing_id":37,"quantity":5,"price":"1318.2770884","total_cost":"1318.2770884","expires_at":"2026-12-23T14:16:56.838923341Z","matches":[{"price":"263.65541768","quantity":1},{"price":"263.65541768","quantity":1},{"price":"263.65541768","quantity":3}]}}
-{"data":{"settlement":"in_progress","status":"confirmed"}}
-{"reservation_id":1,"order_id":null,"ticker":"ARXS","quantity":5,"price":"263.65541768","total_cost":"1318.2770884","type":"delivery"}
+{"data":{"reservation_id":2,"direction":"buy","ticker":"ARXS","listing_id":37,"quantity":5,"price":"1334.84198305","total_cost":"1334.84198305","expires_at":"2026-12-23T14:41:10.230107458Z","matches":[{"price":"266.96839661","quantity":5}]}}
 ```
 
-The live feed, after authenticating and subscribing with the first two messages:
+If the answer is `insufficient liquidity`, nobody is selling that many units at the moment; try again after a few ticks. Confirm and pay with the `reservation_id` and `total_cost` from your own response:
+
+```bash
+export ID=2 COST=1334.84198305
+curl -X POST -H "X-API-Key: $KEY" $API/reserve/$ID/confirm -d '{"callback_url":"http://localhost:8080/protocol"}'
+curl -X POST -H "X-API-Key: $KEY" $API/receive-payment \
+  -d "{\"reservation_id\":$ID,\"amount\":\"$COST\",\"currency\":\"USD\",\"type\":\"payment\"}"
+curl -H "X-API-Key: $KEY" $API/reserve/$ID   # "status":"confirmed"
+```
+
+The log shows both sides (`docker compose logs simulator | grep -E 'settlement|received'`):
+
+```
+received stock delivery: ARXS x5 @ 266.96839661 (reservation 2)
+settlement 2: stock delivered, waiting for payment
+settlement 2: settled
+```
+
+### Live feed
+
+After authenticating and subscribing with the first two messages:
 
 ```
 > {"id":1,"method":"authenticate","params":{"protocol_key":"ms_..."}}
@@ -168,7 +199,7 @@ The live feed, after authenticating and subscribing with the first two messages:
 < {"event":"trade","data":{"executed_at":"2026-12-23T14:15:35.062758512Z","listing_id":3975,"price":"4.2886233","quantity":5,"ticker":"ARXS270621C00025700"}}
 ```
 
-In that run, with 5-second ticks and all agents active, the feed delivered 1,081 trades in a minute.
+In a test run with 5-second ticks and all agents active, the feed delivered 1,081 trades in a minute.
 
 ## Tests
 
@@ -176,7 +207,7 @@ In that run, with 5-second ticks and all agents active, the feed delivered 1,081
 make test                     # go test -race ./...
 ```
 
-The tests need no services: they use SQLite in memory. They cover matching order, partial fills, stop and all-or-none orders, conservation of cash and units under random and concurrent trading, reservations, settlement, the WebSocket protocol, access rights and each agent's strategy. Random sources are seeded.
+The tests need no services: they use SQLite in memory. They cover matching order, partial fills, stop and all-or-none orders, conservation of cash and units under random and concurrent trading, reservations, settlement and its failures, the WebSocket protocol, access rights, rate limits, blocked callback addresses and each agent's strategy. Random sources are seeded.
 
 SQLite has no exact decimal type, so the suite can also run on PostgreSQL. Each test gets its own schema and removes it afterwards:
 
@@ -190,13 +221,18 @@ TEST_POSTGRES_DSN="host=localhost port=5450 user=simulator password=$(sed -n 's/
 
 - **One lock per listing.** Orders for the same listing are matched one after another, orders for different listings at the same time. This is simple and keeps price-time priority, but it works only while a single copy of the service runs.
 - **The order book lives in PostgreSQL**, not in memory. Every trade is saved before anyone hears of it, and a restart continues where the market stopped. An in-memory book would be much faster.
+- **No trade before payment.** A confirmed reservation keeps its orders locked until stock and money have changed hands. A failed settlement therefore only has to unlock them, and never has to take money or units back from someone who may have spent them.
+- **Addresses from clients are checked when connecting**, after the name was looked up, so a DNS entry that points to an internal address does not get past the check.
 - **Decimals for money** (`numeric` columns and `shopspring/decimal`), never floating point. Only the price history uses floats.
 - **Trades are announced from one place.** Agents, bank orders, triggered stops and confirmed reservations all go through the engine, so the feed and the price cannot miss any of them.
 
 ## Known limits
 
-- It is meant for a local or a trusted network. Anyone can register a bank, there is no TLS or rate limit, API keys are stored in plain text, and the service calls whatever `callback_url` a bank gives it.
-- A failed settlement is marked as failed, but the trade is not reversed, and a client that never pays is not chased. Orders in the book do not start a settlement.
+- There is no TLS. Put a reverse proxy in front of the service before you open it to a network you do not trust. All clients behind the proxy then count as one address for the rate limit; limits per bank still work.
+- Request counts are kept in memory and start again when the service restarts. Messages on an open WebSocket are not limited.
+- Only banks have hashed keys. The keys the simulator itself uses to call exchanges of banks are stored as they are, because it has to send them.
+- A client that confirms and does not pay blocks the reserved orders until the deadline.
+- A reversal is sent once and not repeated. Orders in the book do not start a settlement; the client books their fills itself.
 - The `callback_url` of an order is accepted but not used. Some events reserved in the protocol are not sent; the protocol document lists them.
 - Agents can only reserve on external exchanges, not complete the purchase. This is switched off by default.
 - Contracts do not expire, option prices react only to trades, and the daily volume does not start again at zero.

@@ -1,0 +1,102 @@
+mic,acronym,name,country,trades
+XNYS,NYSE,New York Stock Exchange,US,stocks
+XNAS,NASDAQ,NASDAQ,US,stocks
+XLON,LSE,London Stock Exchange,GB,stocks
+XJPX,TSE,Tokyo Stock Exchange,JP,stocks
+XSHG,SSE,Shanghai Stock Exchange,CN,stocks
+XHKG,HKEX,Hong Kong Stock Exchange,HK,stocks
+XPAR,ENX,Euronext Paris,FR,stocks
+XFRA,FRA,Deutsche Boerse,DE,stocks
+XASX,ASX,Australian Securities Exchange,AU,stocks
+XTSE,TSX,Toronto Stock Exchange,CA,stocks
+XSWX,SIX,SIX Swiss Exchange,CH,stocks
+XBOM,BSE,Bombay Stock Exchange,IN,stocks
+XKRX,KRX,Korea Exchange,KR,stocks
+XSES,SGX,Singapore Exchange,SG,stocks
+BVMF,BOVESPA,B3 - Brasil Bolsa Balcao,BR,stocks
+XJSE,JSE,Johannesburg Stock Exchange,ZA,stocks
+XBEL,BELEX,Belgrade Stock Exchange,RS,stocks
+XMEX,BMV,Bolsa Mexicana de Valores,MX,stocks
+XTAI,TWSE,Taiwan Stock Exchange,TW,stocks
+XBKK,SET,Stock Exchange of Thailand,TH,stocks
+XKLS,KLSE,Bursa Malaysia,MY,stocks
+XIDX,IDX,Indonesia Stock Exchange,ID,stocks
+XPHS,PSE,Philippine Stock Exchange,PH,stocks
+XNZE,NZX,New Zealand Exchange,NZ,stocks
+XTAE,TASE,Tel Aviv Stock Exchange,IL,stocks
+XETR,XETRA,Xetra,DE,stocks
+XNYM,NYMEX,New York Mercantile Exchange,US,derivatives
+XCME,CME,Chicago Mercantile Exchange,US,derivatives
+XCBT,CBOT,Chicago Board of Trade,US,derivatives
+IFUS,ICEUS,ICE Futures U.S.,US,derivatives
+XCBO,CBOE,Cboe Global Markets,US,derivatives
+IEXG,IEX,Investors Exchange,US,stocks
+XBOX,BOX,BOX Options Exchange,US,derivatives
+XISX,ISE,International Securities Exchange,US,derivatives
+TXSE,TXSE,Texas Stock Exchange,US,stocks
+IFEU,ICEEU,ICE Futures Europe,GB,derivatives
+XLME,LME,London Metal Exchange,GB,derivatives
+AQSE,AQSE,Aquis Stock Exchange,GB,stocks
+XEUR,EUREX,Eurex Deutschland,DE,derivatives
+XEEE,EEX,European Energy Exchange,DE,derivatives
+XSTU,BWB,Boerse Stuttgart,DE,stocks
+XMUN,MUN,Boerse Muenchen,DE,stocks
+XBER,BER,Boerse Berlin,DE,stocks
+XDUS,DUS,Boerse Duesseldorf,DE,stocks
+XHAM,HAM,Hanseatische Wertpapierboerse Hamburg,DE,stocks
+XNGO,NSEJ,Nagoya Stock Exchange,JP,stocks
+XFKA,FSE,Fukuoka Stock Exchange,JP,stocks
+XSAP,SPSE,Sapporo Securities Exchange,JP,stocks
+XTFF,TFX,Tokyo Financial Exchange,JP,derivatives
+XSHE,SZSE,Shenzhen Stock Exchange,CN,stocks
+BJSE,BJSE,Beijing Stock Exchange,CN,stocks
+XSGE,SHFE,Shanghai Futures Exchange,CN,derivatives
+XDCE,DCE,Dalian Commodity Exchange,CN,derivatives
+XZCE,ZCE,Zhengzhou Commodity Exchange,CN,derivatives
+SGEX,SGE,Shanghai Gold Exchange,CN,derivatives
+XHKF,HKFE,Hong Kong Futures Exchange,HK,derivatives
+XNEC,NSXA,National Stock Exchange of Australia,AU,stocks
+XTSX,TSXV,TSX Venture Exchange,CA,stocks
+XMOD,CDE,Montreal Exchange,CA,derivatives
+XCNQ,CSE,Canadian Securities Exchange,CA,stocks
+XNSE,NSE,National Stock Exchange of India,IN,stocks
+XIMC,MCX,Multi Commodity Exchange of India,IN,derivatives
+XNCD,NCDEX,National Commodity and Derivatives Exchange,IN,derivatives
+XAMS,AMS,Euronext Amsterdam,NL,stocks
+NDEX,ENDEX,ICE Endex Futures,NL,derivatives
+BMEX,BME,BME - Bolsas y Mercados Espanoles,ES,stocks
+XMIL,MIL,Borsa Italiana,IT,stocks
+XSTO,STO,Nasdaq Stockholm,SE,stocks
+XNGM,NGM,Nordic Growth Market,SE,stocks
+MISX,MOEX,Moscow Exchange,RU,stocks
+SPBE,SPB,SPB Exchange,RU,stocks
+XOSL,OSE,Oslo Bors,NO,stocks
+XCSE,CPH,Nasdaq Copenhagen,DK,stocks
+XHEL,HEL,Nasdaq Helsinki,FI,stocks
+XWBO,WBAG,Wiener Boerse,AT,stocks
+XBRU,BRU,Euronext Brussels,BE,stocks
+XWAR,WSE,Warsaw Stock Exchange,PL,stocks
+XDUB,DUB,Euronext Dublin,IE,stocks
+BIVA,BIVA,Bolsa Institucional de Valores,MX,stocks
+XEMD,MEXDER,Mercado Mexicano de Derivados,MX,derivatives
+ROCO,TPEX,Taipei Exchange,TW,stocks
+XTAF,TAIFEX,Taiwan Futures Exchange,TW,derivatives
+TFEX,TFEX,Thailand Futures Exchange,TH,derivatives
+XADS,ADX,Abu Dhabi Securities Exchange,AE,stocks
+XDFM,DFM,Dubai Financial Market,AE,stocks
+DIFX,NDXB,Nasdaq Dubai,AE,stocks
+XSAU,TADAWUL,Saudi Exchange,SA,stocks
+DSMD,QSE,Qatar Stock Exchange,QA,stocks
+XSGO,SSEC,Santiago Stock Exchange,CL,stocks
+XBCL,BOLCHILE,Bolsa Electronica de Chile,CL,stocks
+XBOG,BVC,Bolsa de Valores de Colombia,CO,stocks
+XLIM,BVL,Bolsa de Valores de Lima,PE,stocks
+XIST,BIST,Borsa Istanbul,TR,stocks
+XPRA,PRA,Prague Stock Exchange,CZ,stocks
+XBUD,BET,Budapest Stock Exchange,HU,stocks
+XKAR,PSX,Pakistan Stock Exchange,PK,stocks
+XSTC,HOSE,Ho Chi Minh City Stock Exchange,VN,stocks
+HSTC,HNX,Hanoi Stock Exchange,VN,stocks
+XCAI,EGX,Egyptian Exchange,EG,stocks
+XNSA,NGX,Nigerian Exchange,NG,stocks
+XNAI,NAI,Nairobi Securities Exchange,KE,stocks

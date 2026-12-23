@@ -9,8 +9,6 @@ FROM alpine:3.25.1
 RUN apk add --no-cache ca-certificates tzdata
 WORKDIR /app
 COPY --from=builder /app/bin/market-simulator .
-RUN mkdir -p data
-COPY --from=builder /app/data ./data
 EXPOSE 8080
 ENV GIN_MODE=release
 USER nobody

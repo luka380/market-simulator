@@ -17,7 +17,7 @@ func TestSeedingAgainKeepsMarketPrices(t *testing.T) {
 	db := testutil.NewDB(t)
 	seedAll := func() {
 		t.Helper()
-		if _, err := LoadExchangesFromCSV(db, "no such file"); err != nil {
+		if _, err := SeedExchanges(db); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := SeedStocks(db, 40); err != nil {
@@ -64,7 +64,7 @@ func TestSeedingAgainKeepsMarketPrices(t *testing.T) {
 // day must not add a second set of contracts to the market.
 func TestSeedingOnALaterDayAddsNoContracts(t *testing.T) {
 	db := testutil.NewDB(t)
-	if _, err := LoadExchangesFromCSV(db, "no such file"); err != nil {
+	if _, err := SeedExchanges(db); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := SeedStocks(db, 2); err != nil {
@@ -80,7 +80,7 @@ func TestSeedingOnALaterDayAddsNoContracts(t *testing.T) {
 		if _, err := SeedOptions(db, 2, day); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := SeedFutures(db, day); err != nil {
+		if _, err := SeedFutures(db, 34, day); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -124,9 +124,9 @@ func TestEveryListingCanBeTraded(t *testing.T) {
 	db := testutil.NewDB(t)
 	day := time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC)
 	steps := []func() (int, error){
-		func() (int, error) { return LoadExchangesFromCSV(db, "no such file") },
+		func() (int, error) { return SeedExchanges(db) },
 		func() (int, error) { return SeedStocks(db, 20) },
-		func() (int, error) { return SeedFutures(db, day) },
+		func() (int, error) { return SeedFutures(db, 34, day) },
 		func() (int, error) { return SeedForexPairs(db) },
 		func() (int, error) { return SeedOptions(db, 2, day) },
 		func() (int, error) { return SeedListings(db) },
@@ -171,5 +171,66 @@ func TestEveryListingCanBeTraded(t *testing.T) {
 	db.Model(&model.SimAgentHolding{}).Where("locked_quantity > quantity").Count(&short)
 	if short != 0 {
 		t.Errorf("%d agents offer more than they hold", short)
+	}
+}
+
+func TestExchangesOfTheWholeWorldAreSeeded(t *testing.T) {
+	db := testutil.NewDB(t)
+	count, err := SeedExchanges(db)
+	if err != nil || count < 100 {
+		t.Fatalf("%d exchanges: %v", count, err)
+	}
+	var exchanges []model.StockExchange
+	db.Find(&exchanges)
+	if len(exchanges) != count {
+		t.Errorf("%d exchanges stored, want %d", len(exchanges), count)
+	}
+	for _, e := range exchanges {
+		if _, err := time.LoadLocation(e.TimeZone); err != nil || len(e.MICCode) != 4 || len(e.Currency) != 3 || e.OpenTime >= e.CloseTime {
+			t.Errorf("implausible exchange %+v: %v", e, err)
+		}
+	}
+	byMIC := map[string]model.StockExchange{}
+	for _, e := range exchanges {
+		byMIC[e.MICCode] = e
+	}
+	if e := byMIC["XBEL"]; e.Currency != "RSD" || e.Polity != "Serbia" {
+		t.Errorf("Belgrade: %+v", e)
+	}
+	if _, err := SeedStocks(db, 60); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SeedListings(db); err != nil {
+		t.Fatal(err)
+	}
+	var misplaced int64
+	db.Model(&model.Listing{}).Where("exchange_id = ?", byMIC["XCBT"].ID).Count(&misplaced)
+	if misplaced != 0 {
+		t.Errorf("%d stocks are listed on a futures exchange", misplaced)
+	}
+}
+
+func TestFuturesSettleThroughoutTheNextYear(t *testing.T) {
+	today := time.Date(2026, 1, 31, 12, 0, 0, 0, time.UTC)
+	for _, count := range []int{5, 34, 40, 204} {
+		db := testutil.NewDB(t)
+		if _, err := SeedExchanges(db); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := SeedFutures(db, count, today); err != nil || n != count {
+			t.Fatalf("%d of %d futures: %v", n, count, err)
+		}
+		var futures []model.FuturesContract
+		db.Find(&futures)
+		months := map[time.Month]bool{}
+		for _, f := range futures {
+			if !f.SettlementDate.After(today) || f.SettlementDate.After(today.AddDate(1, 0, 1)) {
+				t.Errorf("%s settles on %s", f.Ticker, f.SettlementDate)
+			}
+			months[f.SettlementDate.Month()] = true
+		}
+		if len(futures) != count || len(months) != min(count, 12) {
+			t.Errorf("%d futures in %d months, want %d in %d", len(futures), len(months), count, min(count, 12))
+		}
 	}
 }

@@ -1,4 +1,4 @@
-.PHONY: env build run tidy docker-up docker-down docker-logs clean test download-data
+.PHONY: env build run tidy docker-up docker-down docker-logs clean test
 
 # Creates .env from .env.example with random secrets; never overwrites one
 env:
@@ -31,7 +31,3 @@ clean:
 
 test:
 	go test -race ./...
-
-download-data:
-	mkdir -p data
-	curl -L -o data/ISO10383_MIC.csv "https://www.iso20022.org/sites/default/files/ISO10383_MIC/ISO10383_MIC.csv"

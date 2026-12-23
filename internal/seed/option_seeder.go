@@ -14,7 +14,6 @@ import (
 
 // SeedOptions generates options for the first maxStocks stocks (by DB insertion order).
 // For each stock it generates 11 settlement dates × 11 strike prices × 2 option types = 242 options.
-// With the default maxStocks=50 that is ~12,100 options total.
 // Stocks that already have options are left alone; the market replaces those that
 // expire.
 // Returns the number of options added and any error.
@@ -28,7 +27,7 @@ func SeedOptions(db *gorm.DB, maxStocks int, today time.Time) (int, error) {
 		return 0, fmt.Errorf("no stocks found; seed stocks first")
 	}
 
-	if maxStocks > 0 && maxStocks < len(stocks) {
+	if maxStocks < len(stocks) {
 		stocks = stocks[:maxStocks]
 	}
 

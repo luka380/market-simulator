@@ -39,9 +39,11 @@ type Config struct {
 	// MarketClockSpeed is how many seconds pass in the market per real second.
 	MarketClockSpeed int
 
-	SeedStockCount  int
-	SeedAgentCount  int
-	SeedHistoryDays int
+	SeedStockCount   int
+	SeedFuturesCount int
+	SeedOptionStocks int // how many stocks have options
+	SeedAgentCount   int
+	SeedHistoryDays  int
 
 	// RetentionDays is how long finished orders, reservations and trades are kept.
 	// Zero keeps them for ever.
@@ -85,10 +87,12 @@ func Load() (*Config, error) {
 		AgentOrderTTLSeconds:     r.positive("AGENT_ORDER_TTL_SECONDS", 300),
 		MarketClockSpeed:         r.between("MARKET_CLOCK_SPEED", 1, 86400, 1),
 
-		SeedStockCount:  r.positive("SEED_STOCK_COUNT", 200),
-		SeedAgentCount:  r.positive("SEED_AGENT_COUNT", 100),
-		SeedHistoryDays: r.positive("SEED_HISTORY_DAYS", 30),
-		RetentionDays:   r.between("RETENTION_DAYS", 0, 36500, 30),
+		SeedStockCount:   r.positive("SEED_STOCK_COUNT", 200),
+		SeedFuturesCount: r.between("SEED_FUTURES_COUNT", 1, 204, 34),
+		SeedOptionStocks: r.between("SEED_OPTION_STOCKS", 0, 1000, 30),
+		SeedAgentCount:   r.positive("SEED_AGENT_COUNT", 100),
+		SeedHistoryDays:  r.positive("SEED_HISTORY_DAYS", 30),
+		RetentionDays:    r.between("RETENTION_DAYS", 0, 36500, 30),
 
 		SelfBaseURL: r.text("SELF_BASE_URL", "http://localhost:9090"),
 

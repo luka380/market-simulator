@@ -91,6 +91,12 @@ func (h *ProviderHandler) stocksOn(exchangeID uint64, sector string) ([]Protocol
 	return stocks, nil
 }
 
+// pageOf returns one page of a list, empty if the page lies behind its end.
+func pageOf[T any](list []T, page, perPage int) []T {
+	from := min((page-1)*perPage, len(list))
+	return list[from:min(from+perPage, len(list))]
+}
+
 // listingsOn returns the listings of an exchange, of one security type unless
 // that is empty.
 func (h *ProviderHandler) listingsOn(exchangeID uint64, securityType string) ([]ProtocolListing, error) {

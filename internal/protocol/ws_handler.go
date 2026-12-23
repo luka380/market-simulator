@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 
+	"github.com/market-simulator/internal/middleware"
 	"github.com/market-simulator/internal/repository"
 	"github.com/market-simulator/internal/service"
 )
@@ -243,14 +244,22 @@ func (h *WSHandler) handleUnsubscribe(wsConn *WSConnection, req *WSRequest) {
 
 func (h *WSHandler) handleListStocks(wsConn *WSConnection, req *WSRequest) {
 	var params struct {
-		Sector string `json:"sector"`
+		Sector  string `json:"sector"`
+		Page    int    `json:"page"`
+		PerPage int    `json:"per_page"`
 	}
-	json.Unmarshal(req.Params, &params) // optional params, ignore error
+	if !h.optionalParams(wsConn, req, &params) {
+		return
+	}
 
 	stocks, err := h.provider.stocksOn(wsConn.exchangeID, params.Sector)
 	if err != nil {
 		h.sendError(wsConn, req.ID, "internal_error", "failed to fetch stocks")
 		return
+	}
+	if params.Page != 0 || params.PerPage != 0 {
+		page, perPage := middleware.ValidPage(params.Page, params.PerPage)
+		stocks = pageOf(stocks, page, perPage)
 	}
 
 	h.sendResult(wsConn, req.ID, stocks)
@@ -272,7 +281,9 @@ func (h *WSHandler) handleListListings(wsConn *WSConnection, req *WSRequest) {
 	var params struct {
 		SecurityType string `json:"security_type"`
 	}
-	json.Unmarshal(req.Params, &params) // optional params, ignore error
+	if !h.optionalParams(wsConn, req, &params) {
+		return
+	}
 
 	result, err := h.provider.listingsOn(wsConn.exchangeID, params.SecurityType)
 	if err != nil {
@@ -477,6 +488,19 @@ func (h *WSHandler) acknowledge(wsConn *WSConnection, kind string, reservationID
 }
 
 // --- Helpers ---
+
+// optionalParams reads parameters that may be left out. It answers with an error
+// and returns false if they are there but cannot be read.
+func (h *WSHandler) optionalParams(wsConn *WSConnection, req *WSRequest, params any) bool {
+	if len(req.Params) == 0 {
+		return true
+	}
+	if err := json.Unmarshal(req.Params, params); err != nil {
+		h.sendError(wsConn, req.ID, "validation_error", "invalid params")
+		return false
+	}
+	return true
+}
 
 // send answers with the result, or with the problem if there is one.
 func (h *WSHandler) send(wsConn *WSConnection, id uint64, result any, problem *apiError) {

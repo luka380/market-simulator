@@ -10,18 +10,21 @@ import (
 
 // EnrichedListing adds human-readable fields (ticker, exchange name) to a Listing.
 type EnrichedListing struct {
-	ID           uint64          `json:"id"`
-	SecurityID   uint64          `json:"security_id"`
-	SecurityType string          `json:"security_type"`
-	Ticker       string          `json:"ticker"`
-	ExchangeID   uint64          `json:"exchange_id"`
-	ExchangeName string          `json:"exchange_name"`
-	Price        decimal.Decimal `json:"price"`
-	High         decimal.Decimal `json:"high"`
-	Low          decimal.Decimal `json:"low"`
-	Change       decimal.Decimal `json:"change"`
-	Volume       int64           `json:"volume"`
-	LastRefresh  time.Time       `json:"last_refresh"`
+	ID            uint64          `json:"id"`
+	SecurityID    uint64          `json:"security_id"`
+	SecurityType  string          `json:"security_type"`
+	Ticker        string          `json:"ticker"`
+	ExchangeID    uint64          `json:"exchange_id"`
+	ExchangeName  string          `json:"exchange_name"`
+	Price         decimal.Decimal `json:"price"`
+	Open          decimal.Decimal `json:"open"`
+	High          decimal.Decimal `json:"high"`
+	Low           decimal.Decimal `json:"low"`
+	PreviousClose decimal.Decimal `json:"previous_close"`
+	Change        decimal.Decimal `json:"change"`
+	Volume        int64           `json:"volume"`
+	LastRefresh   time.Time       `json:"last_refresh"`
+	ExpiredAt     *time.Time      `json:"expired_at,omitempty"`
 }
 
 type ListingService struct {
@@ -76,18 +79,21 @@ func (s *ListingService) enrich(listings ...model.Listing) ([]EnrichedListing, e
 	result := make([]EnrichedListing, 0, len(listings))
 	for _, l := range listings {
 		result = append(result, EnrichedListing{
-			ID:           l.ID,
-			SecurityID:   l.SecurityID,
-			SecurityType: l.SecurityType,
-			Ticker:       tickers[l.ID],
-			ExchangeID:   l.ExchangeID,
-			ExchangeName: acronyms[l.ExchangeID],
-			Price:        l.Price,
-			High:         l.High,
-			Low:          l.Low,
-			Change:       l.Change,
-			Volume:       l.Volume,
-			LastRefresh:  l.LastRefresh,
+			ID:            l.ID,
+			SecurityID:    l.SecurityID,
+			SecurityType:  l.SecurityType,
+			Ticker:        tickers[l.ID],
+			ExchangeID:    l.ExchangeID,
+			ExchangeName:  acronyms[l.ExchangeID],
+			Price:         l.Price,
+			Open:          l.Open,
+			High:          l.High,
+			Low:           l.Low,
+			PreviousClose: l.PreviousClose,
+			Change:        l.Change,
+			Volume:        l.Volume,
+			LastRefresh:   l.LastRefresh,
+			ExpiredAt:     l.ExpiredAt,
 		})
 	}
 	return result, nil

@@ -76,9 +76,7 @@ func (h *ProviderHandler) ListStocks(c *gin.Context) {
 		return
 	}
 	page, perPage := middleware.Page(c)
-	total := len(stocks)
-	from := min((page-1)*perPage, total)
-	middleware.ApiSuccessPaginated(c, stocks[from:min(from+perPage, total)], page, perPage, int64(total))
+	middleware.ApiSuccessPaginated(c, pageOf(stocks, page, perPage), page, perPage, int64(len(stocks)))
 }
 
 // GetStock returns a single stock by ticker on the given exchange.

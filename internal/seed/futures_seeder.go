@@ -55,9 +55,10 @@ var monthLetter = map[int]string{
 }
 
 // SeedFutures adds futures contracts to a database that has none.
-// It generates 2 contracts per commodity (settlement months 3 and 9 months from now).
+// It spreads count contracts evenly over the commodities. Those of one commodity
+// settle in different months of the next year, as evenly spaced as possible.
 // Returns the number of contracts seeded and any error.
-func SeedFutures(db *gorm.DB, today time.Time) (int, error) {
+func SeedFutures(db *gorm.DB, count int, today time.Time) (int, error) {
 	futuresRepo := repository.NewFuturesRepository(db)
 	exchangeRepo := repository.NewExchangeRepository(db)
 
@@ -85,16 +86,25 @@ func SeedFutures(db *gorm.DB, today time.Time) (int, error) {
 		return &allExchanges[0]
 	}
 
-	now := today.UTC()
-	// Offset months: 3 months and 9 months from now.
-	offsets := []int{3, 9}
+	if most := len(commodities) * 12; count > most {
+		return 0, fmt.Errorf("futures seeder: %d contracts requested, at most %d are possible", count, most)
+	}
+	// Counted from the first of the month: a month after January 31 is March 3.
+	thisMonth := time.Date(today.UTC().Year(), today.UTC().Month(), 1, 0, 0, 0, 0, time.UTC)
 
 	seeded := 0
-	for _, c := range commodities {
+	for i, c := range commodities {
 		ex := resolveExchange(c.ExchangeMIC)
 
-		for _, offsetMonths := range offsets {
-			settlementTime := now.AddDate(0, offsetMonths, 0)
+		contracts := count / len(commodities)
+		if i < count%len(commodities) {
+			contracts++
+		}
+		for n := range contracts {
+			// Commodities start in different months, so that some contract
+			// settles in every month of the year.
+			offsetMonths := 1 + (i+n*12/contracts)%12
+			settlementTime := thisMonth.AddDate(0, offsetMonths, 0)
 			month := int(settlementTime.Month())
 			year := settlementTime.Year()
 

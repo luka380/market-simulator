@@ -83,3 +83,52 @@ func TestMarketListsCanBeFiltered(t *testing.T) {
 		}
 	}
 }
+
+func TestWebSocketStockListHasPages(t *testing.T) {
+	x := newExchange(t)
+	for _, ticker := range []string{"AAA", "BBB", "CCC"} {
+		l := testutil.Listing(t, x.db, ticker, "50")
+		x.db.Model(&model.Listing{}).Where("id = ?", l.ID).UpdateColumn("exchange_id", x.listing.ExchangeID)
+	}
+	c := x.dial()
+	c.login(x.bank.APIKey)
+	for name, test := range map[string]struct {
+		params any
+		want   []string
+	}{
+		"all":         {nil, []string{"TST", "AAA", "BBB", "CCC"}},
+		"second page": {map[string]int{"page": 2, "per_page": 3}, []string{"CCC"}},
+		"behind":      {map[string]int{"page": 3, "per_page": 3}, nil},
+	} {
+		raw, code := c.call("list_stocks", test.params)
+		var stocks []struct{ Ticker string }
+		if err := json.Unmarshal(raw, &stocks); err != nil || code != "" {
+			t.Fatalf("%s: %s %v", name, code, err)
+		}
+		var got []string
+		for _, s := range stocks {
+			got = append(got, s.Ticker)
+		}
+		if !slices.Equal(got, test.want) {
+			t.Errorf("%s: %v, want %v", name, got, test.want)
+		}
+	}
+	if _, code := c.call("list_stocks", map[string]string{"page": "two"}); code != "validation_error" {
+		t.Errorf("page \"two\": %q", code)
+	}
+}
+
+func TestListingShowsItsTradingDay(t *testing.T) {
+	x := newExchange(t)
+	x.db.Exec("UPDATE listings SET open = 101, previous_close = 99")
+	_, body := x.send("GET", "/api/market/listings/1", "X-API-Key", x.bank.APIKey, "")
+	var answer struct {
+		Data struct {
+			Open          string
+			PreviousClose string `json:"previous_close"`
+		}
+	}
+	if err := json.Unmarshal([]byte(body), &answer); err != nil || answer.Data.Open != "101" || answer.Data.PreviousClose != "99" {
+		t.Errorf("%s: %v", body, err)
+	}
+}

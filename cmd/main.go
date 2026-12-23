@@ -188,7 +188,7 @@ func main() {
 	go func() {
 		log.Println("seeding started (API is already available)...")
 
-		count, err := seed.LoadExchangesFromCSV(db, "data/ISO10383_MIC.csv")
+		count, err := seed.SeedExchanges(db)
 		if err != nil {
 			log.Printf("WARNING: exchange seeding: %v", err)
 		} else {
@@ -202,7 +202,7 @@ func main() {
 			log.Printf("seeded %d stocks", stockCount)
 		}
 
-		futuresCount, err := seed.SeedFutures(db, marketClock.Now())
+		futuresCount, err := seed.SeedFutures(db, cfg.SeedFuturesCount, marketClock.Now())
 		if err != nil {
 			log.Printf("WARNING: futures seeding: %v", err)
 		} else {
@@ -216,7 +216,7 @@ func main() {
 			log.Printf("seeded %d forex pairs", forexCount)
 		}
 
-		optionCount, err := seed.SeedOptions(db, 30, marketClock.Now())
+		optionCount, err := seed.SeedOptions(db, cfg.SeedOptionStocks, marketClock.Now())
 		if err != nil {
 			log.Printf("WARNING: option seeding: %v", err)
 		} else {

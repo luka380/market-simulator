@@ -217,13 +217,19 @@ func SeedListings(db *gorm.DB) (int, error) {
 	// Build lookup maps.
 	// exchangesByAcronym indexes by both Acronym and MICCode for flexible lookup.
 	exchangesByAcronym := make(map[string]*model.StockExchange, len(exchanges)*2)
-	// exchangesByCountry indexes by Polity (full country name).
+	// exchangesByCountry indexes stock exchanges by Polity (full country name).
 	exchangesByCountry := make(map[string][]*model.StockExchange)
+	stockExchanges, err := stockExchangeMICs()
+	if err != nil {
+		return 0, err
+	}
 	for i := range exchanges {
 		ex := &exchanges[i]
 		exchangesByAcronym[ex.Acronym] = ex
 		exchangesByAcronym[ex.MICCode] = ex
-		exchangesByCountry[ex.Polity] = append(exchangesByCountry[ex.Polity], ex)
+		if stockExchanges[ex.MICCode] {
+			exchangesByCountry[ex.Polity] = append(exchangesByCountry[ex.Polity], ex)
+		}
 	}
 
 	// Build sorted outstanding shares slice for cap-tier ranking.

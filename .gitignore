@@ -23,6 +23,3 @@ vendor/
 # OS
 .DS_Store
 Thumbs.db
-
-# Data (downloaded at runtime)
-data/ISO10383_MIC.csv

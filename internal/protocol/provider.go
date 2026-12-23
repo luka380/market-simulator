@@ -169,11 +169,7 @@ func (h *ProviderHandler) orderBook(exchangeID, listingID uint64, depth int) (*O
 	if h.cache.Book(listingID, depth, &cached) {
 		return &cached, nil
 	}
-	bids, err := h.obRepo.Levels(listingID, "bid", depth)
-	if err != nil {
-		return nil, &apiError{http.StatusInternalServerError, "internal_error", "failed to fetch the order book"}
-	}
-	asks, err := h.obRepo.Levels(listingID, "ask", depth)
+	bids, asks, err := h.obRepo.Book(listingID, depth)
 	if err != nil {
 		return nil, &apiError{http.StatusInternalServerError, "internal_error", "failed to fetch the order book"}
 	}
@@ -209,6 +205,9 @@ func (h *ProviderHandler) reserve(bankID, exchangeID uint64, req ReserveRequest)
 	result, err := h.marketSvc.Reserve(bankID, listing.ID, req.Direction, req.Quantity)
 	if errors.Is(err, service.ErrInsufficientLiquidity) {
 		return nil, &apiError{http.StatusConflict, "insufficient_quantity", err.Error()}
+	}
+	if errors.Is(err, service.ErrInvalidOrder) {
+		return nil, invalid(err.Error())
 	}
 	if err != nil {
 		return nil, &apiError{http.StatusBadRequest, "reserve_failed", err.Error()}

@@ -4,6 +4,8 @@ import (
 	"errors"
 
 	"github.com/shopspring/decimal"
+
+	"github.com/market-simulator/internal/orderbook"
 )
 
 // ErrInvalidOrder marks an order that was refused before it reached the book.
@@ -28,6 +30,11 @@ func (r PlaceOrderRequest) Validate() error {
 	case needsStop && !positive(r.StopValue):
 		problem = "stop_value must be a positive price for stop and stop_limit orders"
 	default:
+		if err := orderbook.CheckLimits(r.Quantity, r.LimitValue, r.StopValue); err != nil {
+			problem = err.Error()
+		}
+	}
+	if problem == "" {
 		return nil
 	}
 	return &validationError{problem, ErrInvalidOrder}

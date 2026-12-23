@@ -32,7 +32,7 @@ var (
 	ErrInsufficientLiquidity = errors.New("insufficient liquidity")
 	// ErrReservationExpired means that the client confirmed or paid too late.
 	ErrReservationExpired = errors.New("reservation has expired")
-	errContractExpired    = errors.New("the contract has expired")
+	ErrContractExpired    = errors.New("the contract has expired")
 )
 
 func NewMarketService(
@@ -64,7 +64,7 @@ func checkTradable(db *gorm.DB, listingID uint64) error {
 		return fmt.Errorf("load listing: %w", err)
 	}
 	if listing.ExpiredAt != nil {
-		return errContractExpired
+		return ErrContractExpired
 	}
 	return nil
 }
@@ -91,6 +91,9 @@ type MatchResult struct {
 // Reserve atomically matches and reserves order book entries for a bank.
 // The bank gets a time window (TTL) to confirm or cancel.
 func (s *MarketService) Reserve(bankID, listingID uint64, direction string, quantity int64) (*ReserveResult, error) {
+	if err := orderbook.CheckLimits(quantity, nil, nil); err != nil {
+		return nil, &validationError{err.Error(), ErrInvalidOrder}
+	}
 	// Use the engine's per-listing lock
 	mu := s.engine.GetLock(listingID)
 	mu.Lock()

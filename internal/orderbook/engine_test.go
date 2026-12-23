@@ -383,15 +383,26 @@ func TestTradesUpdateTheListingAndReachTheListener(t *testing.T) {
 
 func TestAgentsDoNotTradeWithThemselves(t *testing.T) {
 	b := newBook(t)
-	maker, other := b.agent("10000", 10), b.agent("0", 10)
-	b.submit(b.order(maker, "bid", "100", 3))
+	maker, other := b.agent("10000", 10), b.agent("1000", 10)
+	// The older order makes room, because both together would cross the book. One
+	// that does not meet the new order stays.
+	bid, _ := b.submit(b.order(maker, "bid", "100", 3))
+	low, _ := b.submit(b.order(maker, "bid", "98", 1))
 	own, trades := b.submit(b.order(maker, "ask", "99", 2))
 	if len(trades) != 0 || own.Status != "active" {
 		t.Errorf("order is %s after %d trades with its owner", own.Status, len(trades))
 	}
-	if _, trades = b.submit(b.order(other, "ask", "100", 3)); len(trades) != 1 {
+	b.wantEntry(bid.ID, "cancelled", 3)
+	b.wantEntry(low.ID, "active", 1)
+	b.wantAgent(maker, "10000", "98", 10, 2)
+	if _, trades = b.submit(b.order(other, "bid", "99", 2)); len(trades) != 1 {
 		t.Errorf("%d trades with another agent, want 1", len(trades))
 	}
+	// A market order passes over the agent's own order and leaves it in the book.
+	if _, trades = b.submit(b.order(maker, "ask", "", 1)); len(trades) != 0 {
+		t.Errorf("a market order traded %d times with its owner", len(trades))
+	}
+	b.wantEntry(low.ID, "active", 1)
 }
 
 func TestPriceIsTheMiddleOfTheBook(t *testing.T) {

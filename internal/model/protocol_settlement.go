@@ -38,7 +38,7 @@ type ProtocolSettlement struct {
 	Ticker          string          `gorm:"not null" json:"ticker"`
 	Quantity        int64           `gorm:"not null" json:"quantity"`
 	Price           decimal.Decimal `gorm:"type:numeric(18,8);not null" json:"price"`
-	TotalCost       decimal.Decimal `gorm:"type:numeric(18,8);not null" json:"total_cost"`
+	TotalCost       decimal.Decimal `gorm:"type:numeric(24,8);not null" json:"total_cost"`
 	CounterpartyURL string          `gorm:"not null" json:"counterparty_url"`
 	Status          string          `gorm:"type:varchar(20);not null;default:'confirming'" json:"status"`
 	// A failed settlement has to be undone by the client. The message is repeated

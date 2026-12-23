@@ -2,6 +2,7 @@ package simulation
 
 import (
 	"context"
+	"errors"
 	"log"
 	"math/rand"
 	"slices"
@@ -230,12 +231,16 @@ func (s *SimulationLoop) execute(agentID uint64, actions []AgentAction, m *marke
 			}
 			continue
 		}
+		quantity := min(action.Quantity, orderbook.MaxQuantity)
+		if action.OrderType == "limit" && action.Price.IsPositive() {
+			quantity = min(quantity, orderbook.MaxValue.Div(action.Price).IntPart())
+		}
 		entry := &model.OrderBookEntry{
 			ListingID:         action.ListingID,
 			Direction:         action.Direction,
 			OrderType:         action.OrderType,
-			Quantity:          action.Quantity,
-			RemainingQuantity: action.Quantity,
+			Quantity:          quantity,
+			RemainingQuantity: quantity,
 			AgentID:           &agentID,
 			Status:            "active",
 		}
@@ -243,10 +248,12 @@ func (s *SimulationLoop) execute(agentID uint64, actions []AgentAction, m *marke
 			price := action.Price
 			entry.Price = &price
 		}
+		_, trades, err := s.engine.SubmitOrder(entry)
+		s.trades += len(trades)
 		// Agents decide without knowing what each of their orders will use up, so
 		// some of them are refused. That is part of the simulation.
-		if _, trades, err := s.engine.SubmitOrder(entry); err == nil {
-			s.trades += len(trades)
+		if err != nil && !errors.Is(err, orderbook.ErrCannotAfford) {
+			log.Printf("WARN: agent %d: %s %s of %d units of listing %d: %v", agentID, action.OrderType, action.Direction, quantity, action.ListingID, err)
 		}
 	}
 }

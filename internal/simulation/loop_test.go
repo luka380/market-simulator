@@ -226,8 +226,8 @@ func TestBestPricesMatchTheBook(t *testing.T) {
 	loop.db.Find(&listings)
 	compared := 0
 	for _, l := range listings {
-		bid, _ := loop.obRepo.BestBid(l.ID)
-		ask, _ := loop.obRepo.BestAsk(l.ID)
+		bid, _ := loop.obRepo.Best(l.ID, "bid")
+		ask, _ := loop.obRepo.Best(l.ID, "ask")
 		for _, side := range []struct {
 			name string
 			one  *decimal.Decimal

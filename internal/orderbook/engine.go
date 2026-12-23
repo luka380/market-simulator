@@ -37,6 +37,10 @@ type Engine struct {
 	onSettlement      func([]model.ProtocolSettlement)
 }
 
+// ErrCannotAfford means that an agent does not have the cash or the units for its
+// order.
+var ErrCannotAfford = errors.New("the agent does not have enough")
+
 // priceScale is the number of decimals stored for prices (numeric(18,8)).
 const priceScale = 8
 
@@ -64,18 +68,18 @@ func (e *Engine) validateAndLockAgentBuy(tx *gorm.DB, agentID uint64, price deci
 	}
 	requiredCash := price.Mul(decimal.NewFromInt(qty))
 	if agent.AvailableCash().LessThan(requiredCash) {
-		return fmt.Errorf("insufficient cash: need %s, available %s", requiredCash, agent.AvailableCash())
+		return fmt.Errorf("%w: need %s in cash, available %s", ErrCannotAfford, requiredCash, agent.AvailableCash())
 	}
 	return e.agentRepo.LockCash(tx, agentID, requiredCash)
 }
 
 func (e *Engine) validateAndLockAgentSell(tx *gorm.DB, agentID uint64, listingID uint64, qty int64) error {
-	holding, err := e.agentRepo.GetHoldingForUpdate(tx, agentID, listingID)
+	available, err := e.availableUnits(tx, agentID, listingID)
 	if err != nil {
-		return fmt.Errorf("no holding for listing %d: %w", listingID, err)
+		return err
 	}
-	if holding.AvailableQuantity() < qty {
-		return fmt.Errorf("insufficient holdings: need %d, available %d", qty, holding.AvailableQuantity())
+	if available < qty {
+		return fmt.Errorf("%w: need %d units, available %d", ErrCannotAfford, qty, available)
 	}
 	return e.agentRepo.LockHolding(tx, agentID, listingID, qty)
 }
@@ -249,6 +253,21 @@ func recordBankFill(tx *gorm.DB, bankOrderID uint64, trade *model.Trade) error {
 	return repository.SaveVersioned(tx, &order)
 }
 
+// matched is what a transaction has done to a listing. It is announced after the
+// commit.
+type matched struct {
+	book        *BookChanges
+	trades      []model.Trade
+	settlements []model.ProtocolSettlement
+}
+
+// publish announces the changes. The caller holds the listing's lock.
+func (e *Engine) publish(listingID uint64, m *matched) {
+	e.PublishTrades(m.trades)
+	m.book.Publish(listingID)
+	e.PublishSettlements(m.settlements)
+}
+
 // SubmitOrder inserts an order into the book and immediately attempts to match
 // it against opposing resting orders using price-time priority.
 //
@@ -256,149 +275,215 @@ func recordBankFill(tx *gorm.DB, bankOrderID uint64, trade *model.Trade) error {
 // Both agent orders (AgentID set) and bank orders (BankOrderID set) use this
 // identical code path.
 func (e *Engine) SubmitOrder(entry *model.OrderBookEntry) (*model.OrderBookEntry, []model.Trade, error) {
+	return e.SubmitOrderWith(entry, func(*gorm.DB) error { return nil })
+}
+
+// SubmitOrderWith is SubmitOrder with a step that runs first in the same
+// transaction. If either fails, nothing is stored.
+func (e *Engine) SubmitOrderWith(entry *model.OrderBookEntry, first func(tx *gorm.DB) error) (*model.OrderBookEntry, []model.Trade, error) {
 	mu := e.getLock(entry.ListingID)
 	mu.Lock()
 	defer mu.Unlock()
-	return e.submitLocked(entry)
-}
-
-// submitLocked is SubmitOrder for callers that hold the listing's lock.
-func (e *Engine) submitLocked(entry *model.OrderBookEntry) (*model.OrderBookEntry, []model.Trade, error) {
-	var trades []model.Trade
-	var settlements []model.ProtocolSettlement
-	book := e.NewBookChanges()
+	m := &matched{book: e.NewBookChanges()}
 	err := e.db.Transaction(func(tx *gorm.DB) error {
-		isMarketOrder := entry.OrderType == "market"
-		isStopOrder := entry.OrderType == "stop" || entry.OrderType == "stop_limit"
-		if isMarketOrder {
-			entry.Price = nil
-		} else if entry.Price != nil {
-			// Lock and settle with the price as the database stores it.
-			price := entry.Price.Round(priceScale)
-			entry.Price = &price
-		}
-
-		// Agents must own what they offer. Limit orders lock it; market orders
-		// fill now or not at all, so they only get a spending cap.
-		var marketCash decimal.Decimal
-		var marketUnits int64
-		if entry.AgentID != nil && !isStopOrder {
-			var err error
-			switch {
-			case isMarketOrder && entry.Direction == "bid":
-				marketCash, err = e.spendableCash(tx, *entry.AgentID)
-			case isMarketOrder:
-				marketUnits, err = e.sellableUnits(tx, *entry.AgentID, entry.ListingID)
-			case entry.Direction == "bid" && entry.Price == nil:
-				err = fmt.Errorf("limit buy order requires a price")
-			case entry.Direction == "bid":
-				err = e.validateAndLockAgentBuy(tx, *entry.AgentID, *entry.Price, entry.Quantity)
-			default:
-				err = e.validateAndLockAgentSell(tx, *entry.AgentID, entry.ListingID, entry.Quantity)
-			}
-			if err != nil {
-				return err
-			}
-		}
-
-		if err := tx.Create(entry).Error; err != nil {
+		if err := first(tx); err != nil {
 			return err
 		}
-		if isStopOrder {
-			return nil // waits outside the book until CheckAndTriggerStops fires it
-		}
-
-		opposites, err := e.Matchable(tx, entry.ListingID, entry.Direction, entry.Price)
-		if err != nil {
-			return err
-		}
-		if entry.AgentID != nil {
-			// An agent never trades with itself. That would only fake volume.
-			opposites = slices.DeleteFunc(opposites, func(o model.OrderBookEntry) bool { return o.AgentID != nil && *o.AgentID == *entry.AgentID })
-		}
-		fills, fillable := PlanFills(opposites, entry.RemainingQuantity)
-		if entry.AllOrNone && fillable < entry.RemainingQuantity {
-			fills = nil // cannot fill completely: rests on the book
-		}
-
-		// The fills of an all-or-none order stand or fall together.
-		var legs []Leg
-		groupSettles := entry.AllOrNone && slices.ContainsFunc(fills, func(f Fill) bool { return e.Settles(f.Entry) })
-
-		for _, f := range fills {
-			// Price-time priority: the resting order sets the price. A resting
-			// market order has none, so it trades at the incoming limit.
-			price := entry.Price
-			if f.Entry.Price != nil {
-				price = f.Entry.Price
-			}
-
-			qty := f.Quantity
-			if entry.AgentID != nil && isMarketOrder {
-				if entry.Direction == "bid" {
-					qty = min(qty, marketCash.Div(*price).IntPart())
-					marketCash = marketCash.Sub(price.Mul(decimal.NewFromInt(qty)))
-				} else {
-					qty = min(qty, marketUnits)
-					marketUnits -= qty
-				}
-				if qty <= 0 || (f.Entry.AllOrNone && qty < f.Entry.RemainingQuantity) {
-					break
-				}
-			}
-
-			trade := model.Trade{ListingID: entry.ListingID, Price: *price, Quantity: qty, ExecutedAt: time.Now()}
-			if entry.Direction == "bid" {
-				trade.BuyEntryID, trade.SellEntryID = entry.ID, f.Entry.ID
-			} else {
-				trade.BuyEntryID, trade.SellEntryID = f.Entry.ID, entry.ID
-			}
-			if err := tx.Create(&trade).Error; err != nil {
-				return err
-			}
-			settling := e.Settles(entry) || e.Settles(f.Entry) || groupSettles
-			if err := e.SettleFill(tx, entry, f.Entry, &trade, settling); err != nil {
-				return err
-			}
-			book.Before(f.Entry)
-			if err := e.SettleFill(tx, f.Entry, entry, &trade, settling); err != nil {
-				return err
-			}
-			book.After(f.Entry)
-			trades = append(trades, trade)
-			if !settling {
-				continue
-			}
-			legs = append(legs, Leg{Trade: trade, Entries: []*model.OrderBookEntry{entry, f.Entry}})
-		}
-		for len(legs) > 0 {
-			together := 1
-			if entry.AllOrNone {
-				together = len(legs)
-			}
-			opened, err := e.OpenSettlements(tx, 0, legs[:together])
-			if err != nil {
-				return err
-			}
-			settlements, legs = append(settlements, opened...), legs[together:]
-		}
-
-		if entry.AgentID != nil && isMarketOrder && entry.RemainingQuantity > 0 {
-			// Nothing is locked behind the remainder, so it must not rest.
-			entry.Status = "cancelled"
-			return repository.SaveVersioned(tx, entry)
-		}
-		return nil
+		return e.submit(tx, entry, m)
 	})
 	if err != nil {
 		return entry, nil, err
 	}
+	e.publish(entry.ListingID, m)
+	return entry, m.trades, nil
+}
 
-	book.After(entry)
-	e.PublishTrades(trades)
-	book.Publish(entry.ListingID)
-	e.PublishSettlements(settlements)
-	return entry, trades, nil
+// submit stores and matches a new order. The caller holds the listing's lock.
+func (e *Engine) submit(tx *gorm.DB, entry *model.OrderBookEntry, m *matched) error {
+	if err := CheckLimits(entry.Quantity, entry.Price, entry.StopPrice); err != nil {
+		return err
+	}
+	isMarketOrder := entry.OrderType == "market"
+	isStopOrder := entry.OrderType == "stop" || entry.OrderType == "stop_limit"
+	if isMarketOrder {
+		entry.Price = nil
+	} else if entry.Price != nil {
+		// Lock and settle with the price as the database stores it.
+		price := entry.Price.Round(priceScale)
+		entry.Price = &price
+	}
+	if err := e.cancelOwnOpposites(tx, entry, m); err != nil {
+		return err
+	}
+
+	// Agents must own what they offer. Limit orders lock it; market orders
+	// fill now or not at all, so they only get a spending cap.
+	var budget budget
+	if entry.AgentID != nil && !isStopOrder {
+		var err error
+		switch {
+		case isMarketOrder && entry.Direction == "bid":
+			budget.cash, err = e.spendableCash(tx, *entry.AgentID)
+		case isMarketOrder:
+			budget.units, err = e.sellableUnits(tx, *entry.AgentID, entry.ListingID)
+		case entry.Direction == "bid" && entry.Price == nil:
+			err = fmt.Errorf("limit buy order requires a price")
+		case entry.Direction == "bid":
+			err = e.validateAndLockAgentBuy(tx, *entry.AgentID, *entry.Price, entry.Quantity)
+		default:
+			err = e.validateAndLockAgentSell(tx, *entry.AgentID, entry.ListingID, entry.Quantity)
+		}
+		if err != nil {
+			return err
+		}
+	}
+
+	if err := tx.Create(entry).Error; err != nil {
+		return err
+	}
+	if isStopOrder {
+		return nil // waits outside the book until CheckAndTriggerStops fires it
+	}
+	if err := e.match(tx, entry, budget, m); err != nil {
+		return err
+	}
+	if entry.AgentID != nil && isMarketOrder && entry.RemainingQuantity > 0 {
+		// Nothing is locked behind the remainder, so it must not rest.
+		entry.Status = "cancelled"
+		if err := repository.SaveVersioned(tx, entry); err != nil {
+			return err
+		}
+	}
+	m.book.After(entry)
+	return nil
+}
+
+// Return matches orders that come back into the book, because a reservation or a
+// trade of theirs has ended. Others may have passed them in the meantime. The
+// caller holds the listing's lock, has saved the orders as active and noted that
+// in the book changes, and calls the returned function after the commit.
+func (e *Engine) Return(tx *gorm.DB, listingID uint64, entryIDs []uint64, book *BookChanges) (publish func(), err error) {
+	m := &matched{book: book}
+	for _, id := range entryIDs {
+		var entry model.OrderBookEntry
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&entry, id).Error; err != nil {
+			return nil, err
+		}
+		if entry.Status != "active" {
+			continue // filled by one that came back before it
+		}
+		if err := e.cancelOwnOpposites(tx, &entry, m); err != nil {
+			return nil, err
+		}
+		book.Before(&entry)
+		if err := e.match(tx, &entry, budget{}, m); err != nil {
+			return nil, err
+		}
+		book.After(&entry)
+	}
+	return func() { e.publish(listingID, m) }, nil
+}
+
+// cancelOwnOpposites cancels the orders of an agent that its limit order would
+// meet. An agent never trades with itself, because that would only fake volume,
+// and both orders in the book would make the best bid higher than the best ask.
+func (e *Engine) cancelOwnOpposites(tx *gorm.DB, entry *model.OrderBookEntry, m *matched) error {
+	if entry.AgentID == nil || entry.OrderType != "limit" || entry.Price == nil {
+		return nil
+	}
+	opposites, err := e.Matchable(tx.Where("agent_id = ?", *entry.AgentID), entry.ListingID, entry.Direction, entry.Price)
+	if err != nil {
+		return err
+	}
+	for i := range opposites {
+		if err := e.cancel(tx, &opposites[i], m.book); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// budget is what an agent can spend with a market order.
+type budget struct {
+	cash  decimal.Decimal
+	units int64
+}
+
+// match trades an active order against the orders in the book.
+func (e *Engine) match(tx *gorm.DB, entry *model.OrderBookEntry, budget budget, m *matched) error {
+	opposites, err := e.Matchable(tx, entry.ListingID, entry.Direction, entry.Price)
+	if err != nil {
+		return err
+	}
+	if entry.AgentID != nil { // a market order passes over the agent's own orders
+		opposites = slices.DeleteFunc(opposites, func(o model.OrderBookEntry) bool { return o.AgentID != nil && *o.AgentID == *entry.AgentID })
+	}
+	fills, fillable := PlanFills(opposites, entry.RemainingQuantity)
+	if entry.AllOrNone && fillable < entry.RemainingQuantity {
+		return nil // cannot fill completely: waits
+	}
+
+	// The fills of an all-or-none order stand or fall together.
+	var legs []Leg
+	groupSettles := entry.AllOrNone && slices.ContainsFunc(fills, func(f Fill) bool { return e.Settles(f.Entry) })
+
+	for _, f := range fills {
+		// Price-time priority: the resting order sets the price. A resting
+		// market order has none, so it trades at the incoming limit.
+		price := entry.Price
+		if f.Entry.Price != nil {
+			price = f.Entry.Price
+		}
+
+		qty := f.Quantity
+		if entry.AgentID != nil && entry.OrderType == "market" {
+			if entry.Direction == "bid" {
+				qty = min(qty, budget.cash.Div(*price).IntPart())
+				budget.cash = budget.cash.Sub(price.Mul(decimal.NewFromInt(qty)))
+			} else {
+				qty = min(qty, budget.units)
+				budget.units -= qty
+			}
+			if qty <= 0 || (f.Entry.AllOrNone && qty < f.Entry.RemainingQuantity) {
+				break
+			}
+		}
+
+		trade := model.Trade{ListingID: entry.ListingID, Price: *price, Quantity: qty, ExecutedAt: time.Now()}
+		if entry.Direction == "bid" {
+			trade.BuyEntryID, trade.SellEntryID = entry.ID, f.Entry.ID
+		} else {
+			trade.BuyEntryID, trade.SellEntryID = f.Entry.ID, entry.ID
+		}
+		if err := tx.Create(&trade).Error; err != nil {
+			return err
+		}
+		settling := e.Settles(entry) || e.Settles(f.Entry) || groupSettles
+		if err := e.SettleFill(tx, entry, f.Entry, &trade, settling); err != nil {
+			return err
+		}
+		m.book.Before(f.Entry)
+		if err := e.SettleFill(tx, f.Entry, entry, &trade, settling); err != nil {
+			return err
+		}
+		m.book.After(f.Entry)
+		m.trades = append(m.trades, trade)
+		if settling {
+			legs = append(legs, Leg{Trade: trade, Entries: []*model.OrderBookEntry{entry, f.Entry}})
+		}
+	}
+	for len(legs) > 0 {
+		together := 1
+		if entry.AllOrNone {
+			together = len(legs)
+		}
+		opened, err := e.OpenSettlements(tx, 0, legs[:together])
+		if err != nil {
+			return err
+		}
+		m.settlements, legs = append(m.settlements, opened...), legs[together:]
+	}
+	return nil
 }
 
 func (e *Engine) spendableCash(tx *gorm.DB, agentID uint64) (decimal.Decimal, error) {
@@ -407,18 +492,28 @@ func (e *Engine) spendableCash(tx *gorm.DB, agentID uint64) (decimal.Decimal, er
 		return decimal.Zero, fmt.Errorf("load agent: %w", err)
 	}
 	if !agent.AvailableCash().IsPositive() {
-		return decimal.Zero, fmt.Errorf("no available cash for market buy")
+		return decimal.Zero, fmt.Errorf("%w: no available cash for market buy", ErrCannotAfford)
 	}
 	return agent.AvailableCash(), nil
 }
 
 func (e *Engine) sellableUnits(tx *gorm.DB, agentID, listingID uint64) (int64, error) {
-	holding, err := e.agentRepo.GetHoldingForUpdate(tx, agentID, listingID)
-	if err != nil {
-		return 0, fmt.Errorf("no holding for market sell: %w", err)
+	units, err := e.availableUnits(tx, agentID, listingID)
+	if err == nil && units <= 0 {
+		err = fmt.Errorf("%w: no available holdings for market sell", ErrCannotAfford)
 	}
-	if holding.AvailableQuantity() <= 0 {
-		return 0, fmt.Errorf("no available holdings for market sell")
+	return units, err
+}
+
+// availableUnits returns how many units of a listing an agent has that are not
+// locked.
+func (e *Engine) availableUnits(tx *gorm.DB, agentID, listingID uint64) (int64, error) {
+	holding, err := e.agentRepo.GetHoldingForUpdate(tx, agentID, listingID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("load holding: %w", err)
 	}
 	return holding.AvailableQuantity(), nil
 }
@@ -448,18 +543,14 @@ func (e *Engine) MarketPrice(listingID uint64) (decimal.Decimal, error) {
 
 func (e *Engine) priceOf(listing *model.Listing) (decimal.Decimal, error) {
 	var bid, ask decimal.Decimal
-	best, err := e.obRepo.BestBid(listing.ID)
-	if err != nil {
-		return decimal.Zero, err
-	}
-	if best != nil {
-		bid = *best
-	}
-	if best, err = e.obRepo.BestAsk(listing.ID); err != nil {
-		return decimal.Zero, err
-	}
-	if best != nil {
-		ask = *best
+	for side, price := range map[string]*decimal.Decimal{"bid": &bid, "ask": &ask} {
+		best, err := e.obRepo.Best(listing.ID, side)
+		if err != nil {
+			return decimal.Zero, err
+		}
+		if best != nil {
+			*price = *best
+		}
 	}
 	return MiddlePrice(listing, bid, ask), nil
 }
@@ -536,17 +627,23 @@ func (e *Engine) CancelStaleAgentOrder(listingID, entryID uint64) (cancelled boo
 		if entry.Status != "active" {
 			return nil
 		}
-		if err := e.UnlockAgentOrder(tx, &entry); err != nil {
-			return err
-		}
-		book.Before(&entry)
-		entry.Status = "cancelled"
 		cancelled = true
-		return repository.SaveVersioned(tx, &entry)
+		return e.cancel(tx, &entry, book)
 	})
 	if err != nil {
 		return false, err
 	}
 	book.Publish(listingID)
 	return cancelled, nil
+}
+
+// cancel takes an active order out of the book and releases what is locked
+// behind it.
+func (e *Engine) cancel(tx *gorm.DB, entry *model.OrderBookEntry, book *BookChanges) error {
+	if err := e.UnlockAgentOrder(tx, entry); err != nil {
+		return err
+	}
+	book.Before(entry)
+	entry.Status = "cancelled"
+	return repository.SaveVersioned(tx, entry)
 }

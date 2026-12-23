@@ -63,6 +63,7 @@ func (s *MarketService) moveReservation(bankID, reservationID uint64, m move) er
 	defer mu.Unlock()
 
 	book := s.engine.NewBookChanges()
+	var publish func()
 	err = s.db.Transaction(func(tx *gorm.DB) error {
 		var reservation model.Reservation
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&reservation, reservationID).Error; err != nil {
@@ -83,6 +84,7 @@ func (s *MarketService) moveReservation(bankID, reservationID uint64, m move) er
 		if err := tx.Where("reservation_id = ?", reservationID).Order("id ASC").Find(&matches).Error; err != nil {
 			return err
 		}
+		var returned []uint64
 		for i := range matches {
 			var entry model.OrderBookEntry
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&entry, matches[i].OrderBookEntryID).Error; err != nil {
@@ -97,13 +99,18 @@ func (s *MarketService) moveReservation(bankID, reservationID uint64, m move) er
 				return err
 			}
 			book.After(&entry) // it was reserved before, so not in the book
+			returned = append(returned, entry.ID)
 		}
 		if m.finish != nil {
 			if err := m.finish(tx, &reservation); err != nil {
 				return err
 			}
 		}
-		return repository.SaveVersioned(tx, &reservation)
+		if err := repository.SaveVersioned(tx, &reservation); err != nil {
+			return err
+		}
+		publish, err = s.engine.Return(tx, res.ListingID, returned, book)
+		return err
 	})
 	if err != nil {
 		return err
@@ -111,7 +118,7 @@ func (s *MarketService) moveReservation(bankID, reservationID uint64, m move) er
 	if m.afterCommit != nil {
 		m.afterCommit()
 	}
-	book.Publish(res.ListingID)
+	publish()
 	return nil
 }
 
@@ -314,6 +321,7 @@ func (s *MarketService) FailSettlement(settlement *model.ProtocolSettlement) ([]
 
 	var ended []model.ProtocolSettlement
 	var orders []model.BankOrder
+	var publish func()
 	book := s.engine.NewBookChanges()
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		settlements := repository.NewProtocolSettlementRepository(tx)
@@ -322,21 +330,26 @@ func (s *MarketService) FailSettlement(settlement *model.ProtocolSettlement) ([]
 		if err != nil {
 			return err
 		}
-		if orders, err = s.engine.ReverseGroup(tx, settlement.GroupID, unfinished, book); err != nil {
+		var returned []uint64
+		if orders, returned, err = s.engine.ReverseGroup(tx, settlement.GroupID, unfinished, book); err != nil {
 			return err
 		}
 		if ended, err = settlements.EndGroup(settlement.GroupID, model.SettlementFailed); err != nil {
 			return err
 		}
-		return moveReservationsOf(tx, ended, statusCancelled)
+		if err := moveReservationsOf(tx, ended, statusCancelled); err != nil {
+			return err
+		}
+		publish, err = s.engine.Return(tx, settlement.ListingID, returned, book)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	book.Publish(settlement.ListingID)
 	for _, order := range orders {
 		s.engine.PublishOrderStatus(order)
 	}
+	publish()
 	return ended, nil
 }
 

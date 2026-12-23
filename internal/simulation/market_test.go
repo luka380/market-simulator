@@ -193,12 +193,12 @@ func TestFilledQuotesAreRepostedInTheSameTick(t *testing.T) {
 		Quantity: 100000, RemainingQuantity: 100000, BankOrderID: &order.ID, Status: "active"}); err != nil {
 		t.Fatal(err)
 	}
-	if best, _ := loop.obRepo.BestAsk(1); best != nil {
+	if best, _ := loop.obRepo.Best(1, "ask"); best != nil {
 		t.Fatalf("an ask at %s is left", best)
 	}
 	loop.db.Model(&model.OrderBookEntry{}).Where("bank_order_id = ?", order.ID).UpdateColumn("status", "cancelled")
 	loop.repostQuotes(m, 1)
-	if best, _ := loop.obRepo.BestAsk(1); best == nil {
+	if best, _ := loop.obRepo.Best(1, "ask"); best == nil {
 		t.Error("nothing is on offer after the market makers renewed their quotes")
 	}
 }

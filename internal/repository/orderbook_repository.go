@@ -1,6 +1,8 @@
 package repository
 
 import (
+	"slices"
+
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 
@@ -21,8 +23,13 @@ type PriceLevel struct {
 	TotalQuantity int64
 }
 
-// visible selects the entries that make up the public order book.
-const visible = "listing_id = ? AND direction = ? AND status = 'active' AND order_type = 'limit' AND price IS NOT NULL"
+// shown selects the entries that make up the public order book. An all-or-none
+// order is not shown, because smaller orders cannot trade with it: its price is
+// no offer to everyone.
+const shown = "status = 'active' AND order_type = 'limit' AND price IS NOT NULL AND NOT all_or_none"
+
+// visible selects one side of a listing's public order book.
+const visible = "listing_id = ? AND direction = ? AND " + shown
 
 // Levels returns one side ("bid" or "ask") of a listing's order book, best price
 // first.
@@ -36,6 +43,28 @@ func (r *OrderBookRepository) Levels(listingID uint64, side string, limit int) (
 		Select("price, SUM(remaining_quantity) AS total_quantity").
 		Where(visible, listingID, side).Group("price").Order(order).Limit(limit).Find(&levels).Error
 	return levels, err
+}
+
+// Book returns both sides of a listing's order book, best prices first. It is one
+// query, so it cannot show one side before a trade and the other one after it.
+func (r *OrderBookRepository) Book(listingID uint64, depth int) (bids, asks []PriceLevel, err error) {
+	var rows []struct {
+		Direction string
+		PriceLevel
+	}
+	const side = "SELECT * FROM (SELECT direction, price, SUM(remaining_quantity) AS total_quantity FROM order_book_entries WHERE " +
+		visible + " GROUP BY direction, price ORDER BY price "
+	err = r.db.Raw(side+"DESC LIMIT ?) AS bids UNION ALL "+side+"ASC LIMIT ?) AS asks", listingID, "bid", depth, listingID, "ask", depth).Scan(&rows).Error
+	for _, row := range rows {
+		if row.Direction == "bid" {
+			bids = append(bids, row.PriceLevel)
+		} else {
+			asks = append(asks, row.PriceLevel)
+		}
+	}
+	slices.SortFunc(bids, func(a, b PriceLevel) int { return b.Price.Cmp(a.Price) })
+	slices.SortFunc(asks, func(a, b PriceLevel) int { return a.Price.Cmp(b.Price) })
+	return bids, asks, err
 }
 
 // QuantityAt returns the quantity on offer at one price.
@@ -53,36 +82,14 @@ func (r *OrderBookRepository) GetStopOrders(listingID uint64) ([]model.OrderBook
 	return entries, err
 }
 
-// BestBid returns the highest resting bid price for a listing. Stop orders that
-// have not triggered yet are not part of the book.
-func (r *OrderBookRepository) BestBid(listingID uint64) (*decimal.Decimal, error) {
-	var entry model.OrderBookEntry
-	err := r.db.Where("listing_id = ? AND direction = 'bid' AND status = 'active' AND order_type = 'limit' AND price IS NOT NULL", listingID).
-		Order("price DESC").
-		First(&entry).Error
-	if err != nil {
-		if err == gorm.ErrRecordNotFound {
-			return nil, nil
-		}
+// Best returns the best price on one side of a listing's order book, or nil if the
+// side is empty.
+func (r *OrderBookRepository) Best(listingID uint64, side string) (*decimal.Decimal, error) {
+	levels, err := r.Levels(listingID, side, 1)
+	if err != nil || len(levels) == 0 {
 		return nil, err
 	}
-	return entry.Price, nil
-}
-
-// BestAsk returns the lowest resting ask price for a listing. Stop orders that
-// have not triggered yet are not part of the book.
-func (r *OrderBookRepository) BestAsk(listingID uint64) (*decimal.Decimal, error) {
-	var entry model.OrderBookEntry
-	err := r.db.Where("listing_id = ? AND direction = 'ask' AND status = 'active' AND order_type = 'limit' AND price IS NOT NULL", listingID).
-		Order("price ASC").
-		First(&entry).Error
-	if err != nil {
-		if err == gorm.ErrRecordNotFound {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return entry.Price, nil
+	return &levels[0].Price, nil
 }
 
 // BestPrice holds the best resting prices of one listing; an empty side is zero.
@@ -90,8 +97,8 @@ type BestPrice struct {
 	Bid, Ask decimal.Decimal
 }
 
-// BestPrices returns what BestBid and BestAsk return, for every listing that has
-// resting orders, in one query.
+// BestPrices returns the best prices of every listing that has an order book, in
+// one query.
 func (r *OrderBookRepository) BestPrices() (map[uint64]BestPrice, error) {
 	var rows []struct {
 		ListingID uint64
@@ -101,7 +108,7 @@ func (r *OrderBookRepository) BestPrices() (map[uint64]BestPrice, error) {
 	}
 	err := r.db.Model(&model.OrderBookEntry{}).
 		Select("listing_id, direction, MAX(price) AS highest, MIN(price) AS lowest").
-		Where("status = 'active' AND order_type = 'limit' AND price IS NOT NULL").
+		Where(shown).
 		Group("listing_id, direction").Find(&rows).Error
 	if err != nil {
 		return nil, err

@@ -1,99 +1,86 @@
 package orderbook
 
 import (
-	"log"
+	"errors"
+	"fmt"
+
+	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/market-simulator/internal/model"
 	"github.com/market-simulator/internal/repository"
 )
 
-// CheckAndTriggerStops scans a listing's stop/stop-limit orders and triggers any
-// whose conditions are met by the current market price. Called by the simulation
-// loop each tick.
-//
-// Stop order behavior:
-// - Buy stop: triggers when marketPrice >= stopPrice → becomes market order
-// - Sell stop: triggers when marketPrice <= stopPrice → becomes market order
-// - Buy stop-limit: triggers when marketPrice >= stopPrice → becomes limit order at Price
-// - Sell stop-limit: triggers when marketPrice <= stopPrice → becomes limit order at Price
+// CheckAndTriggerStops triggers the stop orders of a listing whose condition is
+// met by its price: a buy stop when the price has risen to the stop price, a sell
+// stop when it has fallen to it. A stop order then becomes a market order and a
+// stop-limit order a limit order. Called by the simulation loop each tick. An
+// order that fails stays as it is and is tried again in the next tick.
 func (e *Engine) CheckAndTriggerStops(listingID uint64) ([]model.Trade, error) {
-	// A bank must not be able to cancel its order between the two steps below.
 	mu := e.getLock(listingID)
 	mu.Lock()
 	defer mu.Unlock()
 
-	marketPrice, err := e.MarketPrice(listingID)
+	price, err := e.MarketPrice(listingID)
+	if err != nil || price.IsZero() {
+		return nil, err
+	}
+	waiting, err := e.obRepo.GetStopOrders(listingID)
 	if err != nil {
 		return nil, err
 	}
-	if marketPrice.IsZero() {
-		return nil, nil // no price reference, can't trigger
-	}
-
-	stopOrders, err := e.obRepo.GetStopOrders(listingID)
-	if err != nil {
-		return nil, err
-	}
-
-	var allTrades []model.Trade
-	for i := range stopOrders {
-		order := &stopOrders[i]
-		if order.StopPrice == nil {
+	var trades []model.Trade
+	var problems []error
+	for i := range waiting {
+		if !triggered(&waiting[i], price) {
 			continue
 		}
-
-		triggered := false
-		if order.Direction == "bid" {
-			// Buy stop: triggers when price rises to/above stop price
-			triggered = marketPrice.GreaterThanOrEqual(*order.StopPrice)
-		} else {
-			// Sell stop: triggers when price falls to/below stop price
-			triggered = marketPrice.LessThanOrEqual(*order.StopPrice)
-		}
-
-		if !triggered {
+		m := &matched{book: e.NewBookChanges()}
+		if err := e.db.Transaction(func(tx *gorm.DB) error { return e.trigger(tx, waiting[i].ID, m) }); err != nil {
+			problems = append(problems, fmt.Errorf("stop order %d: %w", waiting[i].ID, err))
 			continue
 		}
-
-		// Convert the stop order
-		if order.OrderType == "stop" {
-			// Stop → market order
-			order.OrderType = "market"
-			order.Price = nil // market orders have no price
-		} else if order.OrderType == "stop_limit" {
-			// Stop-limit → limit order (Price already set from original order)
-			order.OrderType = "limit"
-		}
-		order.Status = "triggered"
-
-		// Cancel the old entry and create a new one for matching
-		// We need to update the original to "triggered" status, then submit a fresh entry
-		if err := repository.SaveVersioned(e.db, order); err != nil {
-			continue // cancelled in the meantime
-		}
-
-		// Create a new entry for matching based on the triggered order
-		newEntry := &model.OrderBookEntry{
-			ListingID:         order.ListingID,
-			Direction:         order.Direction,
-			OrderType:         order.OrderType,
-			Price:             order.Price,
-			Quantity:          order.RemainingQuantity,
-			RemainingQuantity: order.RemainingQuantity,
-			AllOrNone:         order.AllOrNone,
-			AgentID:           order.AgentID,
-			BankOrderID:       order.BankOrderID,
-			Settles:           order.Settles,
-			Status:            "active",
-		}
-
-		_, trades, err := e.submitLocked(newEntry)
-		if err != nil {
-			log.Printf("WARN: triggered stop order %d rejected: %v", order.ID, err)
-			continue
-		}
-		allTrades = append(allTrades, trades...)
+		e.publish(listingID, m)
+		trades = append(trades, m.trades...)
 	}
+	return trades, errors.Join(problems...)
+}
 
-	return allTrades, nil
+func triggered(order *model.OrderBookEntry, price decimal.Decimal) bool {
+	if order.StopPrice == nil {
+		return false
+	}
+	if order.Direction == "bid" {
+		return price.GreaterThanOrEqual(*order.StopPrice)
+	}
+	return price.LessThanOrEqual(*order.StopPrice)
+}
+
+// trigger replaces a stop order by the order that it becomes.
+func (e *Engine) trigger(tx *gorm.DB, id uint64, m *matched) error {
+	var stop model.OrderBookEntry
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&stop, id).Error; err != nil || stop.Status != "active" {
+		return err
+	}
+	stop.Status = "triggered"
+	if err := repository.SaveVersioned(tx, &stop); err != nil {
+		return err
+	}
+	order := &model.OrderBookEntry{
+		ListingID:         stop.ListingID,
+		Direction:         stop.Direction,
+		OrderType:         "market",
+		Quantity:          stop.RemainingQuantity,
+		RemainingQuantity: stop.RemainingQuantity,
+		AllOrNone:         stop.AllOrNone,
+		AgentID:           stop.AgentID,
+		BankOrderID:       stop.BankOrderID,
+		Settles:           stop.Settles,
+		Status:            "active",
+	}
+	if stop.OrderType == "stop_limit" {
+		order.OrderType, order.Price = "limit", stop.Price
+	}
+	return e.submit(tx, order, m)
 }

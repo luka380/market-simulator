@@ -145,11 +145,12 @@ func (e *Engine) ReleaseGroup(tx *gorm.DB, group uint64) error {
 // ReverseGroup undoes the trades of a settlement group. Agents get back what
 // they gave. The orders of banks lose the fills: those named in failed are
 // cancelled, because their bank did not keep its part, the others wait in the
-// book again. It returns the changed orders of banks.
-func (e *Engine) ReverseGroup(tx *gorm.DB, group uint64, failed map[uint64]bool, book *BookChanges) ([]model.BankOrder, error) {
+// book again. It returns the changed orders of banks and the entries that are back
+// in the book, for Return.
+func (e *Engine) ReverseGroup(tx *gorm.DB, group uint64, failed map[uint64]bool, book *BookChanges) (changed []model.BankOrder, returned []uint64, err error) {
 	trades, parts, err := sides(tx, group)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	undone := make(map[uint64]*model.Trade, len(trades))
 	for i := range trades {
@@ -159,52 +160,55 @@ func (e *Engine) ReverseGroup(tx *gorm.DB, group uint64, failed map[uint64]bool,
 			ExecutedAt: time.Now(), SettlementGroup: group, ReversalOf: &t.ID,
 		}
 		if err := tx.Create(reversal).Error; err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		undone[t.ID] = reversal
 	}
 
 	if len(trades) > 0 {
 		if err := e.undoOpenInterest(tx, trades); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
 	orders := make(map[uint64]*model.BankOrder)
-	var changed []uint64
+	var ids []uint64
 	for _, s := range parts {
 		switch {
 		case s.isAgent:
 			if err := e.undoAgentFill(tx, &s); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		case s.isBankOrder:
 			id := *s.entry.BankOrderID
 			if orders[id] == nil {
 				orders[id] = &model.BankOrder{}
 				if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(orders[id], id).Error; err != nil {
-					return nil, err
+					return nil, nil, err
 				}
-				changed = append(changed, id)
+				ids = append(ids, id)
 			}
-			if err := undoBankFill(tx, &s, orders[id], undone[s.trade.ID], failed[id], book); err != nil {
-				return nil, err
+			entry, err := undoBankFill(tx, &s, orders[id], undone[s.trade.ID], failed[id], book)
+			if err != nil {
+				return nil, nil, err
+			}
+			if entry != 0 {
+				returned = append(returned, entry)
 			}
 		}
 	}
-	result := make([]model.BankOrder, 0, len(changed))
-	for _, id := range changed {
+	for _, id := range ids {
 		if failed[id] {
 			if err := cancelWaiting(tx, id, book); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		if err := repository.SaveVersioned(tx, orders[id]); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		result = append(result, *orders[id])
+		changed = append(changed, *orders[id])
 	}
-	return result, nil
+	return changed, returned, nil
 }
 
 // undoOpenInterest takes the contracts of undone option trades back. All trades
@@ -247,17 +251,18 @@ func (e *Engine) undoAgentFill(tx *gorm.DB, s *side) error {
 }
 
 // undoBankFill takes a fill back from an order. The caller saves the order.
-func undoBankFill(tx *gorm.DB, s *side, order *model.BankOrder, reversal *model.Trade, failed bool, book *BookChanges) error {
+// It returns the entry that is back in the book, or zero.
+func undoBankFill(tx *gorm.DB, s *side, order *model.BankOrder, reversal *model.Trade, failed bool, book *BookChanges) (uint64, error) {
 	if err := tx.Create(&model.BankOrderFill{
 		BankOrderID: order.ID, TradeID: reversal.ID, Price: reversal.Price, Quantity: -reversal.Quantity,
 		TotalCost: value(reversal).Neg(), FilledAt: reversal.ExecutedAt,
 	}).Error; err != nil {
-		return err
+		return 0, err
 	}
 	order.FilledQuantity -= s.trade.Quantity
 	if failed || order.Status == "cancelled" {
 		order.Status = "cancelled"
-		return nil
+		return 0, nil
 	}
 	order.Status = "partial"
 	if order.FilledQuantity == 0 {
@@ -266,7 +271,7 @@ func undoBankFill(tx *gorm.DB, s *side, order *model.BankOrder, reversal *model.
 	// Read again: another trade of the group can have changed the entry.
 	var entry model.OrderBookEntry
 	if err := tx.First(&entry, s.entry.ID).Error; err != nil {
-		return err
+		return 0, err
 	}
 	if entry.Status == "reserved" {
 		// The rest of it waits for another client, who counts on its quantity.
@@ -281,13 +286,13 @@ func undoBankFill(tx *gorm.DB, s *side, order *model.BankOrder, reversal *model.
 	entry.Status = "active"
 	if entry.ID == 0 {
 		if err := tx.Create(&entry).Error; err != nil {
-			return err
+			return 0, err
 		}
 	} else if err := repository.SaveVersioned(tx, &entry); err != nil {
-		return err
+		return 0, err
 	}
 	book.After(&entry)
-	return nil
+	return entry.ID, nil
 }
 
 // cancelWaiting takes what is left of an order out of the book. A part that is

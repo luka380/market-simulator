@@ -91,7 +91,7 @@ func (b *BookChanges) Before(entry *model.OrderBookEntry) { b.add(entry, -1) }
 func (b *BookChanges) After(entry *model.OrderBookEntry)  { b.add(entry, 1) }
 
 func (b *BookChanges) add(entry *model.OrderBookEntry, sign int64) {
-	if entry.Status != "active" || entry.OrderType != "limit" || entry.Price == nil || entry.RemainingQuantity <= 0 {
+	if entry.Status != "active" || entry.OrderType != "limit" || entry.Price == nil || entry.AllOrNone || entry.RemainingQuantity <= 0 {
 		return // not visible
 	}
 	delta := sign * entry.RemainingQuantity

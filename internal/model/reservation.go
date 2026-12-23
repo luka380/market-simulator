@@ -15,7 +15,7 @@ type Reservation struct {
 	Listing       Listing         `gorm:"foreignKey:ListingID" json:"-"`
 	Direction     string          `gorm:"type:varchar(4);not null" json:"direction"`
 	TotalQuantity int64           `gorm:"not null" json:"total_quantity"`
-	TotalPrice    decimal.Decimal `gorm:"type:numeric(18,8);not null" json:"total_price"`
+	TotalPrice    decimal.Decimal `gorm:"type:numeric(24,8);not null" json:"total_price"`
 	Status        string          `gorm:"type:varchar(10);not null;default:'pending'" json:"status"`
 	ExpiresAt     time.Time       `gorm:"not null" json:"expires_at"`
 	Version       int64           `gorm:"not null;default:1" json:"-"`

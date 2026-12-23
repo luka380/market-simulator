@@ -203,6 +203,31 @@ func TestBankLearnsThatItsReservationExpired(t *testing.T) {
 	}
 }
 
+func TestSettlementProgressIsReported(t *testing.T) {
+	x := newExchange(t)
+	x.quote("ask", "100", 1)
+	c := x.dial()
+	c.login(x.bank.APIKey)
+	res := x.confirm("buy", 1, "http://unused.invalid")
+	next := func(want string) {
+		t.Helper()
+		var got struct {
+			ReservationID uint64 `json:"reservation_id"`
+			Status        string
+		}
+		c.event("settlement_update", &got)
+		if got.ReservationID != res.ReservationID || got.Status != want {
+			t.Errorf("got %+v, want %s of reservation %d", got, want, res.ReservationID)
+		}
+	}
+	next("confirming")
+	next("stock_delivered")
+	if err := x.pay(res); err != nil {
+		t.Fatal(err)
+	}
+	next("settled")
+}
+
 // A client that applies every orderbook_update to the book it loaded has the
 // same book as one that loads it again.
 func TestOrderBookUpdatesDescribeTheBook(t *testing.T) {

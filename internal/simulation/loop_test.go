@@ -2,7 +2,9 @@ package simulation
 
 import (
 	"context"
+	"fmt"
 	"math/rand"
+	"slices"
 	"testing"
 	"time"
 
@@ -184,9 +186,11 @@ func TestPricePointsCoverOnlyTheTimeSinceTheLastOnes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	now := time.Date(2026, 3, 2, 9, 10, 0, 0, time.UTC)
 	points := func() map[uint64][3]float64 {
 		t.Helper()
-		result, err := loop.pricePoints(listings, time.Now())
+		now = now.Add(15 * time.Second)
+		result, err := loop.pricePoints(listings, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -198,18 +202,43 @@ func TestPricePointsCoverOnlyTheTimeSinceTheLastOnes(t *testing.T) {
 	}
 
 	trade("90", 1000) // before the loop's first look at the market
-	points()
+	if got, want := points()[quiet.ID], [3]float64{100, 100, 0}; got != want {
+		t.Errorf("without trades: high, low, volume = %v, want %v", got, want)
+	}
 	trade("104", 3)
 	trade("98", 4)
 	got := points()
 	if want := [3]float64{104, 98, 7}; got[traded.ID] != want {
 		t.Errorf("high, low, volume = %v, want %v", got[traded.ID], want)
 	}
-	if want := [3]float64{100, 100, 0}; got[quiet.ID] != want {
-		t.Errorf("without trades: high, low, volume = %v, want %v", got[quiet.ID], want)
-	}
 	if got := points(); got[traded.ID][2] != 0 {
 		t.Errorf("volume counted twice: %v", got[traded.ID])
+	}
+}
+
+// A listing whose price stays the same needs few points. Its candles must be the
+// same as with a point for every tick.
+func TestQuietListingsAreWrittenOncePerHour(t *testing.T) {
+	loop := newLoop(t)
+	start := time.Date(2026, 3, 2, 9, 0, 0, 0, time.UTC)
+	listing := []model.Listing{{ID: 1, Price: dec("100")}}
+	var written []string
+	for tick := range 3 * 240 {
+		now := start.Add(time.Duration(tick) * 15 * time.Second)
+		if tick == 100 { // at 9:25
+			listing[0].Price = dec("101")
+		}
+		points, err := loop.pricePoints(listing, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range points {
+			written = append(written, fmt.Sprintf("%s %g", p.Timestamp.Format("15:04:05"), p.Price))
+		}
+	}
+	want := []string{"09:00:00 100", "09:24:45 100", "09:25:00 101", "10:00:00 101", "11:00:00 101"}
+	if !slices.Equal(written, want) {
+		t.Errorf("wrote %q, want %q", written, want)
 	}
 }
 

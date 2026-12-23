@@ -124,6 +124,49 @@ func TestRetentionDeletesOnlyWhatEndedLongAgo(t *testing.T) {
 	}
 }
 
+// Agents renew their quotes all the time. Orders that never traded go after an
+// hour; what traded, was reserved, is waiting or belongs to a bank stays.
+func TestUnfilledOrdersOfAgentsAreDeletedSoon(t *testing.T) {
+	m := newMarket(t, time.Minute)
+	agent := testutil.Agent(t, m.db, "10000", m.listing.ID, 100)
+	cancel := func(id uint64) uint64 {
+		t.Helper()
+		if done, err := m.engine.CancelStaleAgentOrder(m.listing.ID, id); err != nil || !done {
+			t.Fatalf("cancel: %v, %v", done, err)
+		}
+		return id
+	}
+	unfilled := cancel(m.quote(agent.ID, "ask", "120", 1))
+	kept := []uint64{m.quote(agent.ID, "ask", "110", 1)}
+	reserved := m.quote(agent.ID, "ask", "101", 1)
+	if err := m.svc.Cancel(m.bank.ID, m.reserve("buy", 1).ReservationID); err != nil {
+		t.Fatal(err)
+	}
+	kept = append(kept, cancel(reserved))
+	partly := m.quote(agent.ID, "ask", "100", 5)
+	m.buy("100", 2)
+	kept = append(kept, cancel(partly))
+	if err := m.svc.CancelOrder(m.bank.ID, m.buy("90", 1)); err != nil {
+		t.Fatal(err)
+	}
+	keeper := service.NewRetentionService(m.db, 0)
+	remove := func(age time.Duration, want int64) {
+		t.Helper()
+		if n, err := keeper.DeleteUnfilled(context.Background(), time.Now().Add(-age)); err != nil || n != want {
+			t.Errorf("deleted %d, %v; want %d", n, err, want)
+		}
+	}
+	remove(time.Hour, 0)
+	m.age(2 * time.Hour)
+	remove(time.Hour, 1)
+	for _, id := range kept {
+		testutil.LoadEntry(t, m.db, id)
+	}
+	if n := m.count(&model.OrderBookEntry{}); n != int64(len(kept))+2 {
+		t.Errorf("%d entries left, and order %d should be gone", n, unfilled)
+	}
+}
+
 func TestRetentionWaitsForAReversal(t *testing.T) {
 	m := newMarket(t, time.Minute)
 	seller := testutil.Agent(t, m.db, "0", m.listing.ID, 5)

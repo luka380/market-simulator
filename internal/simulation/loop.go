@@ -51,6 +51,7 @@ type SimulationLoop struct {
 	// Trades up to lastTradeID are already part of the price history.
 	lastTradeID         uint64
 	priceHistoryStarted bool
+	lastPoints          map[uint64]lastPoint // by listing, what the price history knows
 }
 
 func NewSimulationLoop(
@@ -82,6 +83,7 @@ func NewSimulationLoop(
 		rng:          rng,
 		now:          now,
 		priceTicks:   make(map[uint64][]decimal.Decimal),
+		lastPoints:   make(map[uint64]lastPoint),
 	}
 }
 
@@ -143,6 +145,7 @@ func (s *SimulationLoop) tick(_ context.Context) {
 	}
 	for _, listingID := range expired {
 		delete(s.priceTicks, listingID)
+		delete(s.lastPoints, listingID)
 	}
 
 	agents, err := s.agentRepo.ListAll()

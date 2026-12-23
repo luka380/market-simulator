@@ -10,6 +10,11 @@ import (
 	"github.com/market-simulator/internal/model"
 )
 
+// keepUnfilled is how long an agent's order that was cancelled without a trade
+// is kept. Agents renew their quotes all the time, so these are by far the most
+// orders, and nobody asks for them: only their owner could see them.
+const keepUnfilled = time.Hour
+
 // deleteBatch limits how many rows one statement deletes, so that trading never
 // waits long for it.
 const deleteBatch = 2000
@@ -36,7 +41,13 @@ func (s *RetentionService) Start(ctx context.Context) {
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
 	for {
-		if deleted, err := s.DeleteBefore(ctx, time.Now().Add(-s.keep)); err != nil {
+		deleted, err := s.DeleteUnfilled(ctx, time.Now().Add(-keepUnfilled))
+		if err == nil && s.keep > 0 {
+			var old int64
+			old, err = s.DeleteBefore(ctx, time.Now().Add(-s.keep))
+			deleted += old
+		}
+		if err != nil {
 			log.Printf("WARN: retention: %v", err)
 		} else if deleted > 0 {
 			log.Printf("retention: deleted %d finished orders, reservations and trades", deleted)
@@ -62,11 +73,7 @@ func (s *RetentionService) DeleteBefore(ctx context.Context, cutoff time.Time) (
 	unused := func(table any, column, parent string) *gorm.DB {
 		return db.Model(table).Select("1").Where(column + " = " + parent)
 	}
-	steps := []struct {
-		old      *gorm.DB
-		table    any
-		children []child
-	}{
+	return s.delete(db, []step{
 		{
 			old: db.Model(&model.BankOrder{}).Where("status IN ('filled','cancelled') AND updated_at < ?", cutoff).
 				Where("NOT EXISTS (?)", unsettled("order_id", "bank_orders.id")),
@@ -100,8 +107,31 @@ func (s *RetentionService) DeleteBefore(ctx context.Context, cutoff time.Time) (
 				[]string{model.ExternalTradeSettled, model.ExternalTradeFailed}, cutoff),
 			table: &model.ExternalTrade{},
 		},
-	}
+	})
+}
 
+// DeleteUnfilled deletes the orders of agents that were cancelled before they
+// traded at all, if they are older than the cutoff.
+func (s *RetentionService) DeleteUnfilled(ctx context.Context, cutoff time.Time) (int64, error) {
+	db := s.db.WithContext(ctx)
+	return s.delete(db, []step{{
+		old: db.Model(&model.OrderBookEntry{}).
+			Where("agent_id IS NOT NULL AND status = 'cancelled' AND remaining_quantity = quantity AND created_at < ?", cutoff.UTC()).
+			Where("NOT EXISTS (?)", db.Model(&model.Trade{}).Select("1").Where("buy_entry_id = order_book_entries.id")).
+			Where("NOT EXISTS (?)", db.Model(&model.Trade{}).Select("1").Where("sell_entry_id = order_book_entries.id")).
+			Where("NOT EXISTS (?)", db.Model(&model.ReservationMatch{}).Select("1").Where("order_book_entry_id = order_book_entries.id")),
+		table: &model.OrderBookEntry{},
+	}})
+}
+
+// step deletes the rows of a table that a query selects, after their children.
+type step struct {
+	old      *gorm.DB
+	table    any
+	children []child
+}
+
+func (s *RetentionService) delete(db *gorm.DB, steps []step) (int64, error) {
 	var total int64
 	for _, step := range steps {
 		for {

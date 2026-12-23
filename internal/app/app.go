@@ -40,7 +40,7 @@ type Options struct {
 	ReservationTTL      time.Duration
 	SettlementTimeout   time.Duration
 	AgentOrderTTL       time.Duration
-	Retention           time.Duration // zero keeps everything
+	Retention           time.Duration // of what has ended, zero keeps it for ever
 	Seed                int64         // of all random decisions
 }
 
@@ -124,9 +124,7 @@ func (a *App) Start(ctx context.Context) {
 	go a.Market.StartExpiryLoop(ctx)
 	go a.Settlements.StartTimeoutLoop(ctx)
 	go a.External.Start(ctx)
-	if a.options.Retention > 0 {
-		go service.NewRetentionService(a.db, a.options.Retention).Start(ctx)
-	}
+	go service.NewRetentionService(a.db, a.options.Retention).Start(ctx)
 }
 
 // Simulation returns the loop that lets the agents trade. The market has to be

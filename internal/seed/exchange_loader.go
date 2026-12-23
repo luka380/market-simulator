@@ -216,10 +216,10 @@ func LoadExchangesFromCSV(db *gorm.DB, csvPath string) (int, error) {
 }
 
 type fallbackExchange struct {
-	Name            string
-	Acronym         string
-	MICCode         string
-	CountryCode     string
+	Name        string
+	Acronym     string
+	MICCode     string
+	CountryCode string
 }
 
 var fallbackExchanges = []fallbackExchange{

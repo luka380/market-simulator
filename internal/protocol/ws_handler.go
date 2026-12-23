@@ -419,8 +419,8 @@ func (h *WSHandler) handleReserve(wsConn *WSConnection, req *WSRequest) {
 	h.sendResult(wsConn, req.ID, ReserveResponse{
 		ReservationID: result.ReservationID, Direction: params.Direction,
 		Ticker: params.Ticker, ListingID: listing.ID,
-		Quantity: result.TotalQuantity,
-		Price:    result.TotalPrice.Div(decimal.NewFromInt(result.TotalQuantity)),
+		Quantity:  result.TotalQuantity,
+		Price:     result.TotalPrice.Div(decimal.NewFromInt(result.TotalQuantity)),
 		TotalCost: result.TotalPrice, ExpiresAt: result.ExpiresAt, Matches: matches,
 	})
 }

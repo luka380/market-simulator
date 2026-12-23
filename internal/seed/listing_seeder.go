@@ -63,14 +63,14 @@ var majorCrossListingMICs = []string{
 
 // sectorHomeCountries maps a sector to its home country Polity values (full names as stored in DB).
 var sectorHomeCountries = map[string][]string{
-	"Technology":  {"United States"},
-	"Energy":      {"United States", "United Kingdom"},
-	"Finance":     {"United States", "United Kingdom"},
-	"Healthcare":  {"United States"},
-	"Consumer":    {"United States", "United Kingdom", "Japan"},
-	"Industrial":  {"United States", "Germany", "Japan"},
-	"Materials":   {"United States", "Australia", "Canada"},
-	"Utilities":   {"United States"},
+	"Technology": {"United States"},
+	"Energy":     {"United States", "United Kingdom"},
+	"Finance":    {"United States", "United Kingdom"},
+	"Healthcare": {"United States"},
+	"Consumer":   {"United States", "United Kingdom", "Japan"},
+	"Industrial": {"United States", "Germany", "Japan"},
+	"Materials":  {"United States", "Australia", "Canada"},
+	"Utilities":  {"United States"},
 }
 
 // extractFuturesPrefix returns the commodity code prefix from a futures ticker

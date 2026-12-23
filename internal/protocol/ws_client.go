@@ -17,7 +17,7 @@ type WSClient struct {
 	wsURL       string
 	sendCh      chan []byte
 	handlers    map[string]func(json.RawMessage) // event type → handler
-	pendingReqs sync.Map                          // id → chan WSResponse
+	pendingReqs sync.Map                         // id → chan WSResponse
 	nextID      atomic.Uint64
 	done        chan struct{}
 	closeOnce   sync.Once

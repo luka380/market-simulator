@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -105,6 +106,10 @@ func (h *AdminHandler) SetExternalTrading(c *gin.Context) {
 
 func (h *AdminHandler) CheckConservation(c *gin.Context) {
 	report, err := h.adminSvc.CheckConservation()
+	if errors.Is(err, service.ErrMarketNotReady) {
+		middleware.ApiError(c, http.StatusServiceUnavailable, "not_ready", err.Error())
+		return
+	}
 	if err != nil {
 		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", err.Error())
 		return

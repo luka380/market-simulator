@@ -49,13 +49,7 @@ func NewDB(t testing.TB) *gorm.DB {
 	}
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
-	if err := db.AutoMigrate(
-		&model.StockExchange{}, &model.Stock{}, &model.FuturesContract{}, &model.ForexPair{}, &model.Option{},
-		&model.Listing{}, &model.ListingDailyPrice{}, &model.OrderBookEntry{}, &model.Trade{},
-		&model.SimAgent{}, &model.SimAgentHolding{}, &model.Bank{}, &model.BankOrder{}, &model.BankOrderFill{},
-		&model.Reservation{}, &model.ReservationMatch{}, &model.SystemSetting{},
-		&model.ExternalExchange{}, &model.ProtocolSettlement{},
-	); err != nil {
+	if err := db.AutoMigrate(model.All()...); err != nil {
 		t.Fatalf("migrate test database: %v", err)
 	}
 	return db

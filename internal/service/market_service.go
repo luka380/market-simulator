@@ -369,7 +369,7 @@ func (s *MarketService) Confirm(bankID, reservationID uint64) error {
 				return err
 			}
 			trades = append(trades, trade)
-			return s.engine.SettleFill(tx, entry, &trade)
+			return s.engine.SettleFill(tx, entry, nil, &trade)
 		},
 		finish:      closeSettlement("settled"),
 		afterCommit: func() { s.engine.PublishTrades(trades) },

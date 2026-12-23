@@ -52,27 +52,7 @@ func main() {
 	}
 
 	// AutoMigrate all models
-	if err := db.AutoMigrate(
-		&model.StockExchange{},
-		&model.Stock{},
-		&model.FuturesContract{},
-		&model.ForexPair{},
-		&model.Option{},
-		&model.Listing{},
-		&model.ListingDailyPrice{},
-		&model.OrderBookEntry{},
-		&model.Trade{},
-		&model.SimAgent{},
-		&model.SimAgentHolding{},
-		&model.Bank{},
-		&model.BankOrder{},
-		&model.BankOrderFill{},
-		&model.Reservation{},
-		&model.ReservationMatch{},
-		&model.SystemSetting{},
-		&model.ExternalExchange{},
-		&model.ProtocolSettlement{},
-	); err != nil {
+	if err := db.AutoMigrate(model.All()...); err != nil {
 		log.Fatalf("auto-migration failed: %v", err)
 	}
 	log.Println("database migrated")
@@ -84,6 +64,10 @@ func main() {
 		} else {
 			log.Println("migrated: dropped exchange_id from stocks table")
 		}
+	}
+
+	if err := repository.NewMarketTotalRepository(db).Start(); err != nil {
+		log.Fatalf("recording the market totals failed: %v", err)
 	}
 
 	// Repositories (created before seeding so API can start immediately)

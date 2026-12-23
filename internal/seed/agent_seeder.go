@@ -2,7 +2,9 @@ package seed
 
 import (
 	"fmt"
+	"maps"
 	"math/rand"
+	"slices"
 
 	"github.com/market-simulator/internal/model"
 	"github.com/market-simulator/internal/repository"
@@ -26,6 +28,7 @@ var lastNames = []string{
 
 type archetypeConfig struct {
 	name          string
+	share         float64 // of all agents
 	cashMin       float64
 	cashMax       float64
 	riskMin       float64
@@ -38,6 +41,7 @@ type archetypeConfig struct {
 var archetypeConfigs = []archetypeConfig{
 	{
 		name:          "market_maker",
+		share:         0.20,
 		cashMin:       1_000_000,
 		cashMax:       10_000_000,
 		riskMin:       0.3,
@@ -48,6 +52,7 @@ var archetypeConfigs = []archetypeConfig{
 	},
 	{
 		name:          "day_trader",
+		share:         0.30,
 		cashMin:       100_000,
 		cashMax:       1_000_000,
 		riskMin:       0.6,
@@ -58,6 +63,7 @@ var archetypeConfigs = []archetypeConfig{
 	},
 	{
 		name:          "institutional",
+		share:         0.20,
 		cashMin:       5_000_000,
 		cashMax:       50_000_000,
 		riskMin:       0.2,
@@ -68,6 +74,7 @@ var archetypeConfigs = []archetypeConfig{
 	},
 	{
 		name:          "trend_follower",
+		share:         0.30,
 		cashMin:       500_000,
 		cashMax:       5_000_000,
 		riskMin:       0.4,
@@ -78,140 +85,105 @@ var archetypeConfigs = []archetypeConfig{
 	},
 }
 
-// agentDistribution defines how many of each archetype to create out of the total count.
-// Proportions: market_maker=20%, day_trader=30%, institutional=20%, trend_follower=30%.
-type archetypeProportion struct {
-	archetype  string
-	proportion float64
-}
-
-var archetypeProportions = []archetypeProportion{
-	{"market_maker", 0.20},
-	{"day_trader", 0.30},
-	{"institutional", 0.20},
-	{"trend_follower", 0.30},
-}
-
-// SeedAgents generates sim agents with initial holdings.
-// It checks existing agent count first and skips seeding if agents already exist.
-// Returns the number of agents seeded and any error.
+// SeedAgents creates the agents that are missing to reach the given number, each
+// with cash and a random set of holdings, and gives the market makers units of
+// every listing that nobody holds. It returns how many agents were created.
 func SeedAgents(db *gorm.DB, count int) (int, error) {
-	agentRepo := repository.NewAgentRepository(db)
-	listingRepo := repository.NewListingRepository(db)
+	created := 0
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var err error
+		created, err = seedAgents(tx, count)
+		return err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("agent seeder: %w", err)
+	}
+	return created, nil
+}
 
+func seedAgents(tx *gorm.DB, count int) (int, error) {
+	agentRepo := repository.NewAgentRepository(tx)
 	existing, err := agentRepo.Count()
 	if err != nil {
-		return 0, fmt.Errorf("agent seeder: count agents: %w", err)
+		return 0, err
 	}
-	if existing >= int64(count) {
-		return 0, nil // already have enough agents
-	}
-
-	listings, err := listingRepo.ListAll()
+	missing := max(count-int(existing), 0)
+	listings, err := repository.NewListingRepository(tx).ListAll()
 	if err != nil {
-		return 0, fmt.Errorf("agent seeder: list listings: %w", err)
+		return 0, err
 	}
-
-	// Deterministic RNG with fixed seed for idempotent runs.
-	//nolint:gosec
-	rng := rand.New(rand.NewSource(42))
-
-	// Build archetype config map for quick lookup.
-	cfgByName := make(map[string]archetypeConfig, len(archetypeConfigs))
-	for _, c := range archetypeConfigs {
-		cfgByName[c.name] = c
-	}
-
-	// Determine counts per archetype (last archetype absorbs remainder).
-	type archetypeCount struct {
-		name  string
-		count int
-	}
-	var distribution []archetypeCount
-	remaining := count
-	for i, ap := range archetypeProportions {
-		var n int
-		if i == len(archetypeProportions)-1 {
-			n = remaining
-		} else {
-			n = int(float64(count) * ap.proportion)
-		}
-		distribution = append(distribution, archetypeCount{name: ap.archetype, count: n})
-		remaining -= n
-	}
+	// A fixed seed gives the same market on every first start.
+	rng := rand.New(rand.NewSource(42 + existing))
 
 	holdings := newHoldings{index: make(map[holdingKey]int)}
-	var makers []uint64
-	seeded := 0
-	for _, d := range distribution {
-		cfg := cfgByName[d.name]
-		for i := 0; i < d.count; i++ {
-			firstName := firstNames[rng.Intn(len(firstNames))]
-			lastName := lastNames[rng.Intn(len(lastNames))]
-			name := fmt.Sprintf("%s %s", firstName, lastName)
-
-			cashRange := cfg.cashMax - cfg.cashMin
-			cash := cfg.cashMin + rng.Float64()*cashRange
-			cashDec := decimal.NewFromFloat(cash).Round(4)
-
-			riskRange := cfg.riskMax - cfg.riskMin
-			risk := cfg.riskMin + rng.Float64()*riskRange
-			riskDec := decimal.NewFromFloat(risk).Round(4)
-
-			agent := &model.SimAgent{
-				Name:          name,
-				Archetype:     cfg.name,
-				CashBalance:   cashDec,
-				RiskTolerance: riskDec,
+	totals := repository.NewMarketTotalRepository(tx)
+	for i, cfg := range archetypeConfigs {
+		n := int(float64(missing) * cfg.share)
+		if i == len(archetypeConfigs)-1 { // the last one absorbs what rounding lost
+			n = missing
+			for _, other := range archetypeConfigs[:i] {
+				n -= int(float64(missing) * other.share)
 			}
-
+		}
+		for range n {
+			agent := newAgent(rng, &cfg)
 			if err := agentRepo.Create(agent); err != nil {
-				return seeded, fmt.Errorf("agent seeder: create agent %q: %w", name, err)
+				return 0, fmt.Errorf("create agent: %w", err)
 			}
-
-			// Assign initial holdings from a random subset of listings.
-			if len(listings) > 0 && cfg.holdingCount > 0 {
-				holdingCount := cfg.holdingCount
-				if holdingCount > len(listings) {
-					holdingCount = len(listings)
-				}
-
-				// Shuffle a copy of listing indices to pick a random subset.
-				indices := make([]int, len(listings))
-				for j := range indices {
-					indices[j] = j
-				}
-				rng.Shuffle(len(indices), func(a, b int) {
-					indices[a], indices[b] = indices[b], indices[a]
-				})
-				selected := indices[:holdingCount]
-
-				for _, idx := range selected {
-					listing := listings[idx]
-					qtyRange := cfg.holdingMaxQty - cfg.holdingMinQty + 1
-					qty := cfg.holdingMinQty + rng.Int63n(qtyRange)
-
-					avgPrice := listing.Price
-					if avgPrice.IsZero() {
-						avgPrice = decimal.NewFromFloat(1.0)
-					}
-
-					holdings.add(agent.ID, listing.ID, qty, avgPrice)
-				}
+			if err := totals.AddCash(agent.CashBalance); err != nil {
+				return 0, err
 			}
-			if cfg.name == "market_maker" {
-				makers = append(makers, agent.ID)
+			for _, idx := range rng.Perm(len(listings))[:min(cfg.holdingCount, len(listings))] {
+				listing := listings[idx]
+				qty := cfg.holdingMinQty + rng.Int63n(cfg.holdingMaxQty-cfg.holdingMinQty+1)
+				holdings.add(agent.ID, listing.ID, qty, listing.Price)
 			}
-
-			seeded++
 		}
 	}
 
-	seedMarket(rng, listings, makers, &holdings)
-	if err := db.CreateInBatches(holdings.rows, 500).Error; err != nil {
-		return seeded, fmt.Errorf("agent seeder: create holdings: %w", err)
+	var makers []uint64
+	if err := tx.Model(&model.SimAgent{}).Where("archetype = 'market_maker'").Order("id").Pluck("id", &makers).Error; err != nil {
+		return 0, err
 	}
-	return seeded, nil
+	var held []uint64
+	if err := tx.Model(&model.SimAgentHolding{}).Distinct().Pluck("listing_id", &held).Error; err != nil {
+		return 0, err
+	}
+	hasHolder := make(map[uint64]bool, len(held))
+	for _, id := range held {
+		hasHolder[id] = true
+	}
+	listings = slices.DeleteFunc(listings, func(l model.Listing) bool { return hasHolder[l.ID] })
+	seedMarket(rng, listings, makers, &holdings)
+
+	if len(holdings.rows) == 0 {
+		return missing, nil
+	}
+	if err := tx.CreateInBatches(holdings.rows, 500).Error; err != nil {
+		return 0, fmt.Errorf("create holdings: %w", err)
+	}
+	units := make(map[uint64]int64)
+	for _, h := range holdings.rows {
+		units[h.ListingID] += h.Quantity
+	}
+	for _, id := range slices.Sorted(maps.Keys(units)) {
+		if err := totals.AddUnits(id, units[id]); err != nil {
+			return 0, err
+		}
+	}
+	return missing, nil
+}
+
+func newAgent(rng *rand.Rand, cfg *archetypeConfig) *model.SimAgent {
+	between := func(low, high float64) decimal.Decimal {
+		return decimal.NewFromFloat(low + rng.Float64()*(high-low)).Round(4)
+	}
+	return &model.SimAgent{
+		Name:          firstNames[rng.Intn(len(firstNames))] + " " + lastNames[rng.Intn(len(lastNames))],
+		Archetype:     cfg.name,
+		CashBalance:   between(cfg.cashMin, cfg.cashMax),
+		RiskTolerance: between(cfg.riskMin, cfg.riskMax),
+	}
 }
 
 // newHoldings collects holdings with at most one row per agent and listing.

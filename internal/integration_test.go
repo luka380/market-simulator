@@ -5,45 +5,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 
 	"github.com/market-simulator/internal/model"
 	"github.com/market-simulator/internal/orderbook"
 	"github.com/market-simulator/internal/protocol"
 	"github.com/market-simulator/internal/repository"
 	"github.com/market-simulator/internal/service"
+	"github.com/market-simulator/internal/testutil"
 )
 
 func setupTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	if err != nil {
-		t.Fatalf("failed to open test db: %v", err)
-	}
-
-	err = db.AutoMigrate(
-		&model.StockExchange{},
-		&model.Stock{},
-		&model.Listing{},
-		&model.OrderBookEntry{},
-		&model.Trade{},
-		&model.Bank{},
-		&model.BankOrder{},
-		&model.BankOrderFill{},
-		&model.Reservation{},
-		&model.ReservationMatch{},
-		&model.SimAgent{},
-		&model.SimAgentHolding{},
-		&model.SystemSetting{},
-		&model.ExternalExchange{},
-	)
-	if err != nil {
-		t.Fatalf("auto-migrate failed: %v", err)
-	}
-	return db
+	return testutil.NewDB(t)
 }
 
 // seedTestExchange seeds a minimal StockExchange required by Listing's foreign key.

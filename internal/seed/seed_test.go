@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/market-simulator/internal/model"
+	"github.com/market-simulator/internal/service"
 	"github.com/market-simulator/internal/testutil"
 )
 
@@ -139,6 +140,15 @@ func TestEveryListingCanBeTraded(t *testing.T) {
 		}
 	}
 
+	conserved := func(when string) {
+		t.Helper()
+		report, err := service.NewAdminService(db, nil, nil).CheckConservation()
+		if err != nil || !report.ConservationOK || len(report.StocksByListing) == 0 {
+			t.Errorf("%s: conservation %+v, %v", when, report, err)
+		}
+	}
+	conserved("after the first start")
+
 	units := func(l model.Listing) (n int64) {
 		db.Model(&model.SimAgentHolding{}).Select("COALESCE(SUM(quantity), 0)").Where("listing_id = ?", l.ID).Scan(&n)
 		return n
@@ -172,6 +182,30 @@ func TestEveryListingCanBeTraded(t *testing.T) {
 	if short != 0 {
 		t.Errorf("%d agents offer more than they hold", short)
 	}
+
+	// Raising the counts later adds only what is missing.
+	for _, step := range []func() (int, error){
+		func() (int, error) { return SeedStocks(db, 25) },
+		func() (int, error) { return SeedListings(db) },
+	} {
+		if _, err := step(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := SeedAgents(db, 45); err != nil || n != 5 {
+		t.Errorf("%d agents added: %v, want 5", n, err)
+	}
+	var agents int64
+	if db.Model(&model.SimAgent{}).Count(&agents); agents != 45 {
+		t.Errorf("%d agents, want 45", agents)
+	}
+	db.Where("security_type = 'stock'").Find(&listings)
+	for _, l := range listings {
+		if units(l) == 0 {
+			t.Errorf("nobody holds the new listing %d", l.ID)
+		}
+	}
+	conserved("after more agents")
 }
 
 func TestExchangesOfTheWholeWorldAreSeeded(t *testing.T) {

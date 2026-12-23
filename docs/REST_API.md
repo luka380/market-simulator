@@ -846,14 +846,23 @@ GET /api/admin/conservation-check
 
 **Auth:** `X-Admin-Key`
 
-**Response:**
+Adds up the cash and units of all agents and compares them with what should be there: what the market was created with, plus everything clients brought in or took out by trading with agents. It also checks that no agent has locked more than it owns. If something is wrong, `conservation_ok` is `false` and `problems` says what.
+
+**Response:** (one entry in `stocks_by_listing` for each listing that agents hold)
 ```json
 {
   "data": {
-    "total_agent_cash": "150000000.00",
-    "total_locked_cash": "2340000.00",
-    "total_available_cash": "147660000.00",
-    "conservation_ok": true
+    "total_agent_cash": "150000303",
+    "expected_agent_cash": "150000303",
+    "total_locked_cash": "2340000",
+    "total_available_cash": "147660303",
+    "stocks_by_listing": [
+      {"listing_id": 1, "total_held": 4997, "expected": 4997, "total_locked": 200, "total_available": 4797}
+    ],
+    "conservation_ok": true,
+    "problems": []
   }
 }
 ```
+
+While the first start is still creating the market, the answer is `503` with the code `not_ready`.

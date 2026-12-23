@@ -159,8 +159,9 @@ func PlanFills(resting []model.OrderBookEntry, quantity int64) (fills []Fill, fi
 
 // SettleFill applies one trade to one side of it: it reduces the order, moves
 // the agent's cash and units, and records the fill on a bank's order. Orders
-// belong either to an agent or to a bank; banks keep their own accounts.
-func (e *Engine) SettleFill(tx *gorm.DB, entry *model.OrderBookEntry, trade *model.Trade) error {
+// belong either to an agent or to a bank; banks keep their own accounts. The
+// counterparty is the order on the other side, or nil for a client without one.
+func (e *Engine) SettleFill(tx *gorm.DB, entry, counterparty *model.OrderBookEntry, trade *model.Trade) error {
 	entry.RemainingQuantity -= trade.Quantity
 	if entry.RemainingQuantity <= 0 {
 		entry.Status = "filled"
@@ -174,6 +175,11 @@ func (e *Engine) SettleFill(tx *gorm.DB, entry *model.OrderBookEntry, trade *mod
 	if entry.AgentID == nil {
 		return nil
 	}
+	if counterparty == nil || counterparty.AgentID == nil {
+		if err := recordExchangeWithOutside(tx, entry.Direction, trade); err != nil {
+			return err
+		}
+	}
 	isMarket := entry.OrderType == "market"
 	if entry.Direction == "ask" {
 		return e.settleAgentSellFill(tx, *entry.AgentID, entry.ListingID, trade.Price, trade.Quantity, isMarket)
@@ -182,6 +188,22 @@ func (e *Engine) SettleFill(tx *gorm.DB, entry *model.OrderBookEntry, trade *mod
 		return err
 	}
 	return e.upsertAgentHoldingInTx(tx, *entry.AgentID, entry.ListingID, trade.Quantity, trade.Price)
+}
+
+// recordExchangeWithOutside notes what a trade between an agent and a client
+// brought into the simulated market and what it took out.
+func recordExchangeWithOutside(tx *gorm.DB, agentSide string, trade *model.Trade) error {
+	units, cash := trade.Quantity, trade.Price.Mul(decimal.NewFromInt(trade.Quantity))
+	if agentSide == "ask" {
+		units = -units
+	} else {
+		cash = cash.Neg()
+	}
+	totals := repository.NewMarketTotalRepository(tx)
+	if err := totals.AddUnits(trade.ListingID, units); err != nil {
+		return err
+	}
+	return totals.AddCash(cash)
 }
 
 // recordBankFill stores a fill and moves the bank order to partial or filled.
@@ -308,11 +330,11 @@ func (e *Engine) submitLocked(entry *model.OrderBookEntry) (*model.OrderBookEntr
 			}
 			trades = append(trades, trade)
 
-			if err := e.SettleFill(tx, entry, &trade); err != nil {
+			if err := e.SettleFill(tx, entry, f.Entry, &trade); err != nil {
 				return err
 			}
 			book.Before(f.Entry)
-			if err := e.SettleFill(tx, f.Entry, &trade); err != nil {
+			if err := e.SettleFill(tx, f.Entry, entry, &trade); err != nil {
 				return err
 			}
 			book.After(f.Entry)

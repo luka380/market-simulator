@@ -109,6 +109,11 @@ func TestFutureIsReplacedByTheNextYearsContract(t *testing.T) {
 	ask := m.order(t, owner.ID, old.ID, "ask", "71", 4)
 	bid := m.order(t, bidder.ID, old.ID, "bid", "69", 2)
 
+	totals := repository.NewMarketTotalRepository(m.db)
+	if err := totals.Start(); err != nil {
+		t.Fatal(err)
+	}
+
 	settlement := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
 	m.expire(t, settlement.Add(-time.Second))
 	if now := m.live("futures"); len(now) != 1 || now[0].ID != old.ID {
@@ -129,6 +134,9 @@ func TestFutureIsReplacedByTheNextYearsContract(t *testing.T) {
 	}
 
 	// Units and cash are where they were, and nothing is locked any more.
+	if report, err := service.NewAdminService(m.db, nil, nil).CheckConservation(); err != nil || !report.ConservationOK {
+		t.Errorf("conservation: %+v, %v", report, err)
+	}
 	if h := testutil.LoadHolding(t, m.db, owner.ID, next.ID); h.Quantity != 10 || h.LockedQuantity != 0 {
 		t.Errorf("holding of the new contract: %+v", h)
 	}

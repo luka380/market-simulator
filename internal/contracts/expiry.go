@@ -186,6 +186,9 @@ func (e *Expirer) replace(securityType string, securityIDs []uint64, now time.Ti
 			if err := tx.Create(&listing).Error; err != nil {
 				return err
 			}
+			if err := tx.Model(&model.MarketTotal{}).Where("listing_id = ?", l.ID).UpdateColumn("listing_id", listing.ID).Error; err != nil {
+				return err
+			}
 			if err := tx.Model(&model.SimAgentHolding{}).Where("listing_id = ?", l.ID).
 				UpdateColumns(map[string]any{"listing_id": listing.ID, "avg_buy_price": next.price}).Error; err != nil {
 				return err

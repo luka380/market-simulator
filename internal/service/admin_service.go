@@ -1,6 +1,7 @@
 package service
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"strconv"
@@ -128,21 +129,112 @@ func (s *AdminService) SetExternalTrading(buy, sell bool) (*ExternalTradingConfi
 	return s.GetExternalTrading(), nil
 }
 
+// ConservationReport compares what the agents own with what they should own.
 type ConservationReport struct {
-	TotalAgentCash  string `json:"total_agent_cash"`
-	TotalLockedCash string `json:"total_locked_cash"`
-	TotalAvailCash  string `json:"total_available_cash"`
-	ConservationOK  bool   `json:"conservation_ok"`
+	TotalAgentCash    decimal.Decimal `json:"total_agent_cash"`
+	ExpectedAgentCash decimal.Decimal `json:"expected_agent_cash"`
+	TotalLockedCash   decimal.Decimal `json:"total_locked_cash"`
+	TotalAvailCash    decimal.Decimal `json:"total_available_cash"`
+	StocksByListing   []ListingUnits  `json:"stocks_by_listing"`
+	ConservationOK    bool            `json:"conservation_ok"`
+	// Problems says in words what is wrong, if anything is.
+	Problems []string `json:"problems"`
 }
 
+// ListingUnits is what all agents together own of one listing.
+type ListingUnits struct {
+	ListingID      uint64 `json:"listing_id"`
+	TotalHeld      int64  `json:"total_held"`
+	Expected       int64  `json:"expected"`
+	TotalLocked    int64  `json:"total_locked"`
+	TotalAvailable int64  `json:"total_available"`
+}
+
+// ErrMarketNotReady means that the first start is still creating the market.
+var ErrMarketNotReady = errors.New("the market is still being created")
+
+// CheckConservation adds up the cash and units of all agents. They must match
+// the totals of the first day plus everything clients brought in or took out
+// since then, and nobody may have locked more than they own.
 func (s *AdminService) CheckConservation() (*ConservationReport, error) {
-	var totalCash, totalLocked decimal.Decimal
-	s.db.Model(&model.SimAgent{}).Select("COALESCE(SUM(cash_balance), 0)").Scan(&totalCash)
-	s.db.Model(&model.SimAgent{}).Select("COALESCE(SUM(locked_cash), 0)").Scan(&totalLocked)
-	return &ConservationReport{
-		TotalAgentCash:  totalCash.StringFixed(2),
-		TotalLockedCash: totalLocked.StringFixed(2),
-		TotalAvailCash:  totalCash.Sub(totalLocked).StringFixed(2),
-		ConservationOK:  totalLocked.GreaterThanOrEqual(decimal.Zero) && totalLocked.LessThanOrEqual(totalCash),
-	}, nil
+	report := &ConservationReport{StocksByListing: []ListingUnits{}, Problems: []string{}}
+	// All queries must see the market at the same moment, between two trades.
+	var options []*sql.TxOptions
+	tolerance := decimal.Zero
+	if s.db.Name() == "postgres" {
+		options = append(options, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	} else {
+		tolerance = decimal.New(1, -5) // SQLite adds decimals up as floats
+	}
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var totals []model.MarketTotal
+		if err := tx.Order("listing_id").Find(&totals).Error; err != nil {
+			return err
+		}
+		if len(totals) == 0 || totals[0].ListingID != 0 {
+			return ErrMarketNotReady
+		}
+		report.ExpectedAgentCash = totals[0].Cash
+
+		var cash struct{ Total, Locked decimal.Decimal }
+		if err := tx.Model(&model.SimAgent{}).
+			Select("COALESCE(SUM(cash_balance), 0) AS total, COALESCE(SUM(locked_cash), 0) AS locked").Scan(&cash).Error; err != nil {
+			return err
+		}
+		report.TotalAgentCash, report.TotalLockedCash, report.TotalAvailCash = cash.Total, cash.Locked, cash.Total.Sub(cash.Locked)
+
+		var held []ListingUnits
+		if err := tx.Model(&model.SimAgentHolding{}).Select("listing_id, SUM(quantity) AS total_held, SUM(locked_quantity) AS total_locked").
+			Group("listing_id").Order("listing_id").Find(&held).Error; err != nil {
+			return err
+		}
+		expected := make(map[uint64]int64, len(totals))
+		for _, t := range totals[1:] {
+			expected[t.ListingID] = t.Units
+		}
+		for _, h := range held {
+			h.Expected, h.TotalAvailable = expected[h.ListingID], h.TotalHeld-h.TotalLocked
+			delete(expected, h.ListingID)
+			report.StocksByListing = append(report.StocksByListing, h)
+		}
+		for _, t := range totals[1:] {
+			if units := expected[t.ListingID]; units != 0 { // nobody has a holding of it
+				report.StocksByListing = append(report.StocksByListing, ListingUnits{ListingID: t.ListingID, Expected: units})
+			}
+		}
+
+		var agents, holdings int64
+		if err := tx.Model(&model.SimAgent{}).Where("locked_cash < ? OR locked_cash > cash_balance + ?", tolerance.Neg(), tolerance).
+			Count(&agents).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&model.SimAgentHolding{}).Where("locked_quantity < 0 OR locked_quantity > quantity").
+			Count(&holdings).Error; err != nil {
+			return err
+		}
+		if agents > 0 {
+			report.problem("%d agents have locked more cash than they own", agents)
+		}
+		if holdings > 0 {
+			report.problem("%d holdings have more units locked than owned", holdings)
+		}
+		return nil
+	}, options...)
+	if err != nil {
+		return nil, err
+	}
+	if report.TotalAgentCash.Sub(report.ExpectedAgentCash).Abs().GreaterThan(tolerance) {
+		report.problem("agents have %s in cash, expected %s", report.TotalAgentCash, report.ExpectedAgentCash)
+	}
+	for _, l := range report.StocksByListing {
+		if l.TotalHeld != l.Expected {
+			report.problem("agents have %d units of listing %d, expected %d", l.TotalHeld, l.ListingID, l.Expected)
+		}
+	}
+	report.ConservationOK = len(report.Problems) == 0
+	return report, nil
+}
+
+func (r *ConservationReport) problem(format string, args ...any) {
+	r.Problems = append(r.Problems, fmt.Sprintf(format, args...))
 }

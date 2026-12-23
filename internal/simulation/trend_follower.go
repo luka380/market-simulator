@@ -32,8 +32,8 @@ func (a *TrendFollowerAgent) Decide(agent *model.SimAgent, holdings []model.SimA
 
 	for _, listingID := range sortedIDs(marketData) {
 		snap := marketData[listingID]
-		// Act on ~30% of listings, scaled by fast multiplier
-		if a.rng.Float64() >= 0.3*fastMultiplier {
+		// Act on ~30% of listings, scaled by fast multiplier up to 90%
+		if a.rng.Float64() >= min(0.3*fastMultiplier, 0.9) {
 			continue
 		}
 

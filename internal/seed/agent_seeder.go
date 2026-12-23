@@ -140,6 +140,8 @@ func SeedAgents(db *gorm.DB, count int) (int, error) {
 		remaining -= n
 	}
 
+	holdings := newHoldings{index: make(map[holdingKey]int)}
+	var makers []uint64
 	seeded := 0
 	for _, d := range distribution {
 		cfg := cfgByName[d.name]
@@ -194,22 +196,86 @@ func SeedAgents(db *gorm.DB, count int) (int, error) {
 						avgPrice = decimal.NewFromFloat(1.0)
 					}
 
-					holding := &model.SimAgentHolding{
-						AgentID:     agent.ID,
-						ListingID:   listing.ID,
-						Quantity:    qty,
-						AvgBuyPrice: avgPrice,
-					}
-
-					if err := agentRepo.UpsertHolding(holding); err != nil {
-						return seeded, fmt.Errorf("agent seeder: upsert holding for agent %d listing %d: %w", agent.ID, listing.ID, err)
-					}
+					holdings.add(agent.ID, listing.ID, qty, avgPrice)
 				}
+			}
+			if cfg.name == "market_maker" {
+				makers = append(makers, agent.ID)
 			}
 
 			seeded++
 		}
 	}
 
+	seedMarket(rng, listings, makers, &holdings)
+	if err := db.CreateInBatches(holdings.rows, 500).Error; err != nil {
+		return seeded, fmt.Errorf("agent seeder: create holdings: %w", err)
+	}
 	return seeded, nil
+}
+
+// newHoldings collects holdings with at most one row per agent and listing.
+type newHoldings struct {
+	rows  []model.SimAgentHolding
+	index map[holdingKey]int
+}
+
+func (h *newHoldings) add(agentID, listingID uint64, qty int64, price decimal.Decimal) {
+	key := holdingKey{agentID, listingID}
+	if i, ok := h.index[key]; ok {
+		h.rows[i].Quantity += qty
+		return
+	}
+	h.index[key] = len(h.rows)
+	h.rows = append(h.rows, model.SimAgentHolding{AgentID: agentID, ListingID: listingID, Quantity: qty, AvgBuyPrice: price})
+}
+
+// makersPerListing is how many market makers share the units of a listing.
+const makersPerListing = 2
+
+// seedMarket gives the market makers units of every stock, future and currency
+// pair. Nobody can sell what nobody holds, and there are far more listings than
+// the random holdings of the agents cover. A stock has 1000 to 5000 units, 60 %
+// of them on its first exchange and the rest spread over the others.
+func seedMarket(rng *rand.Rand, listings []model.Listing, makers []uint64, holdings *newHoldings) {
+	if len(makers) == 0 {
+		return
+	}
+	stocks := make(map[uint64][]model.Listing)
+	var order []uint64
+	share := func(l model.Listing, units int64) {
+		n := min(makersPerListing, len(makers))
+		for i, m := range rng.Perm(len(makers))[:n] {
+			part := units / int64(n)
+			if i == 0 {
+				part += units % int64(n)
+			}
+			holdings.add(makers[m], l.ID, part, l.Price)
+		}
+	}
+	for _, l := range listings {
+		switch l.SecurityType {
+		case "stock":
+			if stocks[l.SecurityID] == nil {
+				order = append(order, l.SecurityID)
+			}
+			stocks[l.SecurityID] = append(stocks[l.SecurityID], l)
+		case "futures":
+			share(l, 500+rng.Int63n(1501))
+		case "forex":
+			share(l, 100_000+rng.Int63n(100_001))
+		}
+	}
+	for _, id := range order {
+		units := 1000 + rng.Int63n(4001)
+		home, others := stocks[id][0], stocks[id][1:]
+		if len(others) == 0 {
+			share(home, units)
+			continue
+		}
+		share(home, units*6/10)
+		for _, l := range others {
+			share(l, units*4/10/int64(len(others)))
+		}
+	}
 }

@@ -117,3 +117,59 @@ func TestHistoryEndsAtTheLivePrice(t *testing.T) {
 		}
 	}
 }
+
+// Nobody can sell units that nobody holds, so every stock, future and currency
+// pair needs holders, and its book offers on both sides.
+func TestEveryListingCanBeTraded(t *testing.T) {
+	db := testutil.NewDB(t)
+	day := time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC)
+	steps := []func() (int, error){
+		func() (int, error) { return LoadExchangesFromCSV(db, "no such file") },
+		func() (int, error) { return SeedStocks(db, 20) },
+		func() (int, error) { return SeedFutures(db, day) },
+		func() (int, error) { return SeedForexPairs(db) },
+		func() (int, error) { return SeedOptions(db, 2, day) },
+		func() (int, error) { return SeedListings(db) },
+		func() (int, error) { return SeedAgents(db, 40) },
+		func() (int, error) { return 0, SeedOrderBooks(db) },
+	}
+	for i, step := range steps {
+		if _, err := step(); err != nil {
+			t.Fatalf("step %d: %v", i, err)
+		}
+	}
+
+	units := func(l model.Listing) (n int64) {
+		db.Model(&model.SimAgentHolding{}).Select("COALESCE(SUM(quantity), 0)").Where("listing_id = ?", l.ID).Scan(&n)
+		return n
+	}
+	var listings []model.Listing
+	db.Where("security_type <> 'option'").Order("id").Find(&listings)
+	perStock := map[uint64]int64{}
+	for _, l := range listings {
+		n := units(l)
+		if low := map[string]int64{"stock": 1, "futures": 500, "forex": 100_000}[l.SecurityType]; n < low {
+			t.Errorf("%s listing %d has %d units, want at least %d", l.SecurityType, l.ID, n, low)
+		}
+		if l.SecurityType == "stock" {
+			perStock[l.SecurityID] += n
+		}
+	}
+	for id, n := range perStock {
+		if n < 990 { // rounding loses a few units
+			t.Errorf("stock %d has %d units", id, n)
+		}
+	}
+
+	var locked, offered int64
+	db.Model(&model.SimAgentHolding{}).Select("COALESCE(SUM(locked_quantity), 0)").Scan(&locked)
+	db.Model(&model.OrderBookEntry{}).Select("COALESCE(SUM(remaining_quantity), 0)").Where("direction = 'ask'").Scan(&offered)
+	if locked != offered || offered == 0 {
+		t.Errorf("%d units offered, but %d locked", offered, locked)
+	}
+	var short int64
+	db.Model(&model.SimAgentHolding{}).Where("locked_quantity > quantity").Count(&short)
+	if short != 0 {
+		t.Errorf("%d agents offer more than they hold", short)
+	}
+}

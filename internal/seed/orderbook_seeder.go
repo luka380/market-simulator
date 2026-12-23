@@ -61,7 +61,15 @@ func SeedOrderBooks(db *gorm.DB) error {
 	db.Order("id").Find(&allHoldings)
 	// holdingAvail tracks remaining available quantity per agent+listing
 	holdingAvail := make(map[holdingKey]int64)
+	held := make(map[uint64][]model.Listing) // by agent
+	byID := make(map[uint64]model.Listing, len(listings))
+	for _, l := range listings {
+		byID[l.ID] = l
+	}
 	for _, h := range allHoldings {
+		if l, ok := byID[h.ListingID]; ok {
+			held[h.AgentID] = append(held[h.AgentID], l)
+		}
 		holdingAvail[holdingKey{h.AgentID, h.ListingID}] = h.AvailableQuantity()
 	}
 
@@ -86,18 +94,12 @@ func SeedOrderBooks(db *gorm.DB) error {
 	var cashLocks []cashLockEntry
 	var holdingLocks []holdingLockEntry
 
-	// --- Market makers: post both a bid and an ask for ~50 random listings each ---
+	// --- Market makers: post both a bid and an ask for ~50 of the listings they hold ---
 	for _, agent := range byArchetype["market_maker"] {
 		agentID := agent.ID
-		// Pick ~50 random listings (or all if fewer exist).
-		n := 50
-		if n > len(listings) {
-			n = len(listings)
-		}
-		indices := rng.Perm(len(listings))[:n]
-
-		for _, idx := range indices {
-			listing := listings[idx]
+		own := held[agentID]
+		for _, idx := range rng.Perm(len(own))[:min(50, len(own))] {
+			listing := own[idx]
 			if listing.Price.IsZero() {
 				continue
 			}

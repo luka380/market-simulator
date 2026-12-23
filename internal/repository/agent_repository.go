@@ -37,13 +37,6 @@ func (r *AgentRepository) Count() (int64, error) {
 	return count, err
 }
 
-func (r *AgentRepository) UpsertHolding(h *model.SimAgentHolding) error {
-	return r.db.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "agent_id"}, {Name: "listing_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"quantity", "locked_quantity", "avg_buy_price"}),
-	}).Create(h).Error
-}
-
 func (r *AgentRepository) GetHolding(agentID, listingID uint64) (*model.SimAgentHolding, error) {
 	var holding model.SimAgentHolding
 	err := r.db.Where("agent_id = ? AND listing_id = ?", agentID, listingID).First(&holding).Error

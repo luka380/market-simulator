@@ -63,16 +63,12 @@ func (a *DayTraderAgent) Decide(agent *model.SimAgent, holdings []model.SimAgent
 		riskScale = 0.5
 	}
 
-	// Scale activity probability with fast multiplier
-	activityThreshold := int(4.0 / fastMultiplier)
-	if activityThreshold < 1 {
-		activityThreshold = 1
-	}
+	// Act on ~25% of listings, scaled by the fast multiplier up to 95%
+	activity := min(0.25*fastMultiplier, 0.95)
 
 	for _, listingID := range sortedIDs(marketData) {
 		snap := marketData[listingID]
-		// Act on ~25% of listings, scaled by fast multiplier
-		if a.rng.Intn(activityThreshold) != 0 {
+		if a.rng.Float64() >= activity {
 			continue
 		}
 

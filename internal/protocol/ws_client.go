@@ -20,6 +20,7 @@ type WSClient struct {
 	pendingReqs sync.Map                          // id → chan WSResponse
 	nextID      atomic.Uint64
 	done        chan struct{}
+	closeOnce   sync.Once
 	mu          sync.Mutex
 }
 
@@ -166,14 +167,16 @@ func (c *WSClient) Cancel(reservationID uint64) error {
 
 // Close shuts down the WebSocket client.
 func (c *WSClient) Close() {
-	close(c.done)
-	c.conn.Close()
+	c.closeOnce.Do(func() {
+		close(c.done)
+		c.conn.Close()
+	})
 }
 
 // --- Internal pumps ---
 
 func (c *WSClient) readPump() {
-	defer close(c.done)
+	defer c.Close()
 	for {
 		_, message, err := c.conn.ReadMessage()
 		if err != nil {

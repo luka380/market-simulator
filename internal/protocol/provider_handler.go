@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"log"
 	"net/http"
 	"strconv"
 	"time"
@@ -25,6 +26,8 @@ type ProviderHandler struct {
 	historySvc   *service.HistoryService
 	marketSvc    *service.MarketService
 	bankRepo     *repository.BankRepository
+	externalRepo *repository.ExternalExchangeRepository
+	settlements  *SettlementExecutor
 }
 
 func NewProviderHandler(
@@ -38,6 +41,8 @@ func NewProviderHandler(
 	historySvc *service.HistoryService,
 	marketSvc *service.MarketService,
 	bankRepo *repository.BankRepository,
+	externalRepo *repository.ExternalExchangeRepository,
+	settlements *SettlementExecutor,
 ) *ProviderHandler {
 	return &ProviderHandler{
 		listingRepo:  listingRepo,
@@ -50,6 +55,8 @@ func NewProviderHandler(
 		historySvc:   historySvc,
 		marketSvc:    marketSvc,
 		bankRepo:     bankRepo,
+		externalRepo: externalRepo,
+		settlements:  settlements,
 	}
 }
 
@@ -440,12 +447,54 @@ func (h *ProviderHandler) ConfirmReservation(c *gin.Context) {
 		return
 	}
 
-	if err := h.marketSvc.Confirm(bankID, resID); err != nil {
+	if err := h.confirmAndSettle(bankID, resID, req.CallbackURL); err != nil {
 		middleware.ApiError(c, http.StatusBadRequest, "confirm_failed", err.Error())
 		return
 	}
 
 	middleware.ApiSuccess(c, gin.H{"status": "confirmed", "settlement": "in_progress"})
+}
+
+// confirmAndSettle confirms a reservation and starts its settlement in the
+// background. The trade stands even if the settlement cannot be recorded.
+func (h *ProviderHandler) confirmAndSettle(bankID, reservationID uint64, callbackURL string) error {
+	if err := h.marketSvc.Confirm(bankID, reservationID); err != nil {
+		return err
+	}
+
+	res, _, err := h.marketSvc.GetReservation(bankID, reservationID)
+	if err != nil {
+		log.Printf("WARN: settle reservation %d: %v", reservationID, err)
+		return nil
+	}
+	ticker := ""
+	if listing, err := h.listingRepo.GetByID(res.ListingID); err == nil {
+		ticker = h.resolveTicker(listing.SecurityID, listing.SecurityType)
+	}
+	settlement, err := h.settlements.CreateSettlement(&res.ID, nil, res.Direction, ticker, res.TotalQuantity, res.TotalPrice, callbackURL)
+	if err != nil {
+		log.Printf("WARN: settle reservation %d: %v", reservationID, err)
+		return nil
+	}
+
+	// Banks that registered an exchange of their own gave us a key for it.
+	key := ""
+	if ext, err := h.externalRepo.FindByBankID(bankID); err == nil {
+		key = ext.ProtocolKey
+	}
+	go h.settlements.Settle(settlement, key, bankID)
+	return nil
+}
+
+// recordPayment books a client's payment for a reservation it confirmed.
+func (h *ProviderHandler) recordPayment(bankID uint64, req *ReceivePaymentRequest) error {
+	if req.Type != "payment" || req.ReservationID == nil {
+		return nil // reversals and standing orders are only acknowledged
+	}
+	if _, _, err := h.marketSvc.GetReservation(bankID, *req.ReservationID); err != nil {
+		return err
+	}
+	return h.settlements.RecordPayment(*req.ReservationID, req.Amount)
 }
 
 // CancelReservation cancels a pending reservation.
@@ -686,11 +735,9 @@ func (h *ProviderHandler) ReceivePayment(c *gin.Context) {
 		return
 	}
 
-	if req.Type == "payment" {
-		// Log the payment received by this exchange
-		// In a full implementation, this would credit the bank's account
-	} else if req.Type == "reversal" {
-		// Handle reversal
+	if err := h.recordPayment(c.MustGet("bank_id").(uint64), &req); err != nil {
+		middleware.ApiError(c, http.StatusBadRequest, "payment_rejected", err.Error())
+		return
 	}
 
 	middleware.ApiSuccess(c, SettlementResponse{Status: "accepted"})

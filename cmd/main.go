@@ -128,10 +128,8 @@ func main() {
 
 	// Protocol components
 	settlementExecutor := protocol.NewSettlementExecutor(settlementRepo, wsManager)
-	_ = settlementExecutor // used by provider handler when saga is triggered
-
-	protocolProvider := protocol.NewProviderHandler(listingRepo, stockRepo, futuresRepo, forexRepo, optionRepo, exchangeRepo, obRepo, historySvc, marketSvc, bankRepo)
-	callbackHandler := protocol.NewCallbackHandler(settlementRepo)
+	protocolProvider := protocol.NewProviderHandler(listingRepo, stockRepo, futuresRepo, forexRepo, optionRepo, exchangeRepo, obRepo, historySvc, marketSvc, bankRepo, extExchRepo, settlementExecutor)
+	callbackHandler := protocol.NewCallbackHandler()
 	wsHandler := protocol.NewWSHandler(wsManager, bankRepo, protocolProvider)
 
 	// Handlers

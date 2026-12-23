@@ -5,11 +5,16 @@ import (
 	"github.com/market-simulator/internal/repository"
 )
 
+// APIKeyAuth identifies the calling bank by its API key. Exchanges speaking the
+// inter-exchange protocol send the same key as X-Protocol-Key.
 func APIKeyAuth(bankRepo *repository.BankRepository) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		key := c.GetHeader("X-API-Key")
 		if key == "" {
-			ApiError(c, 401, "unauthorized", "missing X-API-Key header")
+			key = c.GetHeader("X-Protocol-Key")
+		}
+		if key == "" {
+			ApiError(c, 401, "unauthorized", "missing X-API-Key or X-Protocol-Key header")
 			c.Abort()
 			return
 		}

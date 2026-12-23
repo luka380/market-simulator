@@ -1,0 +1,258 @@
+package protocol_test
+
+import (
+	"encoding/json"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+
+	"github.com/market-simulator/internal/handler"
+	"github.com/market-simulator/internal/middleware"
+	"github.com/market-simulator/internal/model"
+	"github.com/market-simulator/internal/orderbook"
+	"github.com/market-simulator/internal/protocol"
+	"github.com/market-simulator/internal/repository"
+	"github.com/market-simulator/internal/service"
+	"github.com/market-simulator/internal/testutil"
+)
+
+func TestMain(m *testing.M) {
+	gin.SetMode(gin.TestMode)
+	gin.DefaultWriter = io.Discard
+	log.SetOutput(io.Discard)
+	m.Run()
+}
+
+// exchange is a running simulator with one listed stock, TST, and one bank.
+type exchange struct {
+	t       *testing.T
+	db      *gorm.DB
+	engine  *orderbook.Engine
+	url     string // base URL of the protocol API of the listing's exchange
+	root    string
+	listing model.Listing
+	bank    model.Bank
+}
+
+func newExchange(t *testing.T) *exchange {
+	t.Helper()
+	db := testutil.NewDB(t)
+	listingRepo, stockRepo := repository.NewListingRepository(db), repository.NewStockRepository(db)
+	futuresRepo, forexRepo := repository.NewFuturesRepository(db), repository.NewForexRepository(db)
+	optionRepo, exchangeRepo := repository.NewOptionRepository(db), repository.NewExchangeRepository(db)
+	ob, agentRepo, bankRepo := repository.NewOrderBookRepository(db), repository.NewAgentRepository(db), repository.NewBankRepository(db)
+	extRepo := repository.NewExternalExchangeRepository(db)
+
+	engine := orderbook.NewEngine(db, ob, repository.NewTradeRepository(db), listingRepo, agentRepo)
+	marketSvc := service.NewMarketService(engine, db, ob, repository.NewReservationRepository(db), repository.NewBankOrderRepository(db), time.Minute)
+	historySvc := service.NewHistoryService(nil, repository.NewListingDailyPriceRepository(db))
+	listingSvc := service.NewListingService(listingRepo, stockRepo, futuresRepo, forexRepo, optionRepo, exchangeRepo)
+	manager := protocol.NewWSManager()
+	engine.OnTrade(protocol.NewTradeFeed(db, manager).Publish)
+	settlements := protocol.NewSettlementExecutor(repository.NewProtocolSettlementRepository(db), manager)
+	provider := protocol.NewProviderHandler(listingRepo, stockRepo, futuresRepo, forexRepo, optionRepo, exchangeRepo, ob, historySvc, marketSvc, bankRepo, extRepo, settlements)
+
+	router := handler.SetupRouter(handler.NewBankHandler(bankRepo),
+		handler.NewExchangeHandler(service.NewExchangeService(exchangeRepo, listingRepo), listingSvc),
+		handler.NewSecurityHandler(service.NewSecurityService(stockRepo, futuresRepo, forexRepo, optionRepo, listingRepo)),
+		handler.NewListingHandler(listingSvc), handler.NewHistoryHandler(historySvc),
+		handler.NewAdminHandler(service.NewAdminService(db, repository.NewSystemSettingRepository(db), agentRepo)),
+		handler.NewExchangeRegistryHandler(extRepo, exchangeRepo, "http://self"),
+		provider, protocol.NewCallbackHandler(), protocol.NewWSHandler(manager, bankRepo, provider), middleware.APIKeyAuth(bankRepo))
+	srv := httptest.NewServer(router)
+	t.Cleanup(srv.Close)
+
+	listing := testutil.Listing(t, db, "TST", "100")
+	return &exchange{t: t, db: db, engine: engine, listing: listing, bank: testutil.Bank(t, db, "client"),
+		root: srv.URL, url: srv.URL + "/exchanges/1/protocol"}
+}
+
+func (x *exchange) quote(direction, price string, qty int64) {
+	x.t.Helper()
+	agent := testutil.Agent(x.t, x.db, "1000000", x.listing.ID, qty)
+	p := testutil.Dec(price)
+	if _, _, err := x.engine.SubmitOrder(&model.OrderBookEntry{
+		ListingID: x.listing.ID, Direction: direction, OrderType: "limit", Price: &p,
+		Quantity: qty, RemainingQuantity: qty, AgentID: &agent.ID, Status: "active",
+	}); err != nil {
+		x.t.Fatal(err)
+	}
+}
+
+// waitSettled polls until the settlement leaves its working state, because
+// settlements run in the background.
+func (x *exchange) waitSettlement(reservationID uint64, want string) model.ProtocolSettlement {
+	x.t.Helper()
+	var s model.ProtocolSettlement
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+		s = model.ProtocolSettlement{}
+		x.db.Where("reservation_id = ?", reservationID).Limit(1).Find(&s)
+		if s.Status == want {
+			return s
+		}
+	}
+	x.t.Fatalf("settlement = %q, want %q", s.Status, want)
+	return s
+}
+
+// counterparty is the client's own server, which receives stock and payments.
+type counterparty struct {
+	*httptest.Server
+	mu   sync.Mutex
+	got  map[string]json.RawMessage
+	code int
+}
+
+func newCounterparty(t *testing.T, code int) *counterparty {
+	c := &counterparty{got: map[string]json.RawMessage{}, code: code}
+	c.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		c.mu.Lock()
+		c.got[r.URL.Path] = body
+		c.mu.Unlock()
+		w.WriteHeader(c.code)
+		_, _ = w.Write([]byte(`{"data":{"status":"accepted"}}`))
+	}))
+	t.Cleanup(c.Close)
+	return c
+}
+
+func (c *counterparty) received(t *testing.T, path string, into any) {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := json.Unmarshal(c.got[path], into); err != nil {
+		t.Fatalf("nothing usable arrived at %s: %v", path, err)
+	}
+}
+
+func TestBuySettlementDeliversStockAndWaitsForPayment(t *testing.T) {
+	x := newExchange(t)
+	x.quote("ask", "100", 3)
+	x.quote("ask", "101", 4)
+	back := newCounterparty(t, http.StatusOK)
+	client := protocol.NewClient(x.url, x.bank.APIKey) // authenticates with X-Protocol-Key
+
+	res, err := client.Reserve("TST", "buy", 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.WantDecimal(t, "total cost", res.TotalCost, "704")
+	if err := client.Confirm(res.ReservationID, back.URL); err != nil {
+		t.Fatal(err)
+	}
+	x.waitSettlement(res.ReservationID, "stock_delivered")
+	var delivery protocol.ReceiveStockRequest
+	back.received(t, "/receive-stock", &delivery)
+	if delivery.Ticker != "TST" || delivery.Quantity != 7 || !delivery.TotalCost.Equal(testutil.Dec("704")) || delivery.Type != "delivery" {
+		t.Errorf("unexpected delivery: %+v", delivery)
+	}
+
+	pay := func(key, amount string) error {
+		return protocol.NewClient(x.url, key).SendPayment(protocol.ReceivePaymentRequest{
+			ReservationID: &res.ReservationID, Amount: testutil.Dec(amount), Currency: "USD", Type: "payment",
+		})
+	}
+	if err := pay(testutil.Bank(t, x.db, "stranger").APIKey, "704"); err == nil {
+		t.Error("another bank settled the reservation")
+	}
+	if err := pay(x.bank.APIKey, "1"); err == nil {
+		t.Error("an underpayment was accepted")
+	}
+	x.waitSettlement(res.ReservationID, "stock_delivered")
+	if err := pay(x.bank.APIKey, "704"); err != nil {
+		t.Fatal(err)
+	}
+	x.waitSettlement(res.ReservationID, "settled")
+	if err := pay(x.bank.APIKey, "704"); err == nil {
+		t.Error("the same payment was accepted twice")
+	}
+}
+
+func TestSellSettlementPaysTheClient(t *testing.T) {
+	x := newExchange(t)
+	x.quote("bid", "99", 5)
+	back := newCounterparty(t, http.StatusOK)
+	client := protocol.NewClient(x.url, x.bank.APIKey)
+	res, err := client.Reserve("TST", "sell", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Confirm(res.ReservationID, back.URL); err != nil {
+		t.Fatal(err)
+	}
+	x.waitSettlement(res.ReservationID, "settled")
+	var payment protocol.ReceivePaymentRequest
+	back.received(t, "/receive-payment", &payment)
+	testutil.WantDecimal(t, "payment", payment.Amount, "495")
+}
+
+func TestRejectedDeliveryMarksTheSettlementFailed(t *testing.T) {
+	x := newExchange(t)
+	x.quote("ask", "100", 1)
+	back := newCounterparty(t, http.StatusInternalServerError)
+	client := protocol.NewClient(x.url, x.bank.APIKey)
+	res, err := client.Reserve("TST", "buy", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Confirm(res.ReservationID, back.URL); err != nil {
+		t.Fatal(err)
+	}
+	x.waitSettlement(res.ReservationID, "settlement_failed")
+}
+
+// The callback routes are public, so they must not touch provider records.
+func TestPublicCallbackCannotSettle(t *testing.T) {
+	x := newExchange(t)
+	id := uint64(1)
+	s := model.ProtocolSettlement{ReservationID: &id, Direction: "buy", Ticker: "TST", Quantity: 1,
+		Price: testutil.Dec("1"), TotalCost: testutil.Dec("1"), Status: "stock_delivered"}
+	if err := x.db.Create(&s).Error; err != nil {
+		t.Fatal(err)
+	}
+	err := protocol.NewClient(x.root+"/protocol", "").SendPayment(protocol.ReceivePaymentRequest{
+		ReservationID: &id, Amount: testutil.Dec("1"), Currency: "USD", Type: "payment"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.waitSettlement(id, "stock_delivered")
+}
+
+func TestProtocolRejectsUnknownKeys(t *testing.T) {
+	x := newExchange(t)
+	for _, key := range []string{"", "ms_wrong"} {
+		if _, err := protocol.NewClient(x.url, key).ListStocks(); err == nil || !strings.Contains(err.Error(), "unauthorized") {
+			t.Errorf("key %q: err = %v, want unauthorized", key, err)
+		}
+	}
+}
+
+func TestStandingOrderOverREST(t *testing.T) {
+	x := newExchange(t)
+	client := protocol.NewClient(x.url, x.bank.APIKey)
+	limit := testutil.Dec("100")
+	order, err := client.PlaceOrder(protocol.OrderRequest{Ticker: "TST", Direction: "buy", OrderType: "limit", Quantity: 10, LimitValue: &limit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.quote("ask", "100", 4)
+	got, err := client.PollOrder(order.OrderID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "partial" || got.FilledQuantity != 4 || len(got.Fills) != 1 {
+		t.Errorf("unexpected order: %+v", got)
+	}
+	if err := client.CancelOrder(order.OrderID); err != nil {
+		t.Fatal(err)
+	}
+}

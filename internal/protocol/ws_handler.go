@@ -21,6 +21,9 @@ var upgrader = websocket.Upgrader{
 	CheckOrigin:     func(r *http.Request) bool { return true }, // allow all origins (faculty project)
 }
 
+// authTimeout is how long a new connection may stay unauthenticated.
+const authTimeout = 10 * time.Second
+
 // WSRequest is a JSON-RPC style request from the client.
 type WSRequest struct {
 	ID     uint64          `json:"id"`
@@ -89,6 +92,7 @@ func (h *WSHandler) readPump(wsConn *WSConnection) {
 		wsConn.Close()
 	}()
 
+	_ = wsConn.conn.SetReadDeadline(time.Now().Add(authTimeout))
 	for {
 		_, message, err := wsConn.conn.ReadMessage()
 		if err != nil {
@@ -159,6 +163,10 @@ func (h *WSHandler) dispatch(wsConn *WSConnection, req *WSRequest) {
 // --- Authentication ---
 
 func (h *WSHandler) handleAuthenticate(wsConn *WSConnection, req *WSRequest) {
+	if wsConn.authenticated {
+		h.sendError(wsConn, req.ID, "validation_error", "already authenticated")
+		return
+	}
 	var params struct {
 		ProtocolKey string `json:"protocol_key"`
 	}
@@ -176,6 +184,7 @@ func (h *WSHandler) handleAuthenticate(wsConn *WSConnection, req *WSRequest) {
 
 	wsConn.bankID = bank.ID
 	wsConn.authenticated = true
+	_ = wsConn.conn.SetReadDeadline(time.Time{})
 	h.manager.Register(wsConn)
 
 	h.sendResult(wsConn, req.ID, map[string]interface{}{
@@ -457,7 +466,7 @@ func (h *WSHandler) handleConfirmReservation(wsConn *WSConnection, req *WSReques
 		return
 	}
 
-	if err := h.provider.marketSvc.Confirm(wsConn.bankID, params.ReservationID); err != nil {
+	if err := h.provider.confirmAndSettle(wsConn.bankID, params.ReservationID, params.CallbackURL); err != nil {
 		h.sendError(wsConn, req.ID, "confirm_failed", err.Error())
 		return
 	}
@@ -604,6 +613,10 @@ func (h *WSHandler) handleReceivePayment(wsConn *WSConnection, req *WSRequest) {
 		return
 	}
 	log.Printf("ws: received payment %s: %s %s", params.Type, params.Amount.String(), params.Currency)
+	if err := h.provider.recordPayment(wsConn.bankID, &params); err != nil {
+		h.sendError(wsConn, req.ID, "payment_rejected", err.Error())
+		return
+	}
 	h.sendResult(wsConn, req.ID, SettlementResponse{Status: "accepted"})
 }
 

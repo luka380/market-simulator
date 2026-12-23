@@ -99,10 +99,10 @@ func SetupRouter(
 
 		// Settlement
 		proto.POST("/receive-payment", protocolProvider.ReceivePayment)
-
-		// WebSocket upgrade
-		proto.GET("/ws", wsHandler.HandleUpgrade)
 	}
+
+	// WebSocket clients authenticate with their first message, not with a header
+	r.GET("/exchanges/:exchange_id/protocol/ws", wsHandler.HandleUpgrade)
 
 	// Protocol callbacks (this service as client)
 	callbacks := r.Group("/protocol")

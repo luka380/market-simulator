@@ -39,6 +39,13 @@ func (r *ProtocolSettlementRepository) UpdateStatus(id uint64, status string) er
 	return r.db.Model(&model.ProtocolSettlement{}).Where("id = ?", id).Update("status", status).Error
 }
 
+// Transition moves a settlement to a new status only if it is still in one of
+// the given states. It reports whether it did.
+func (r *ProtocolSettlementRepository) Transition(id uint64, from []string, to string) (bool, error) {
+	result := r.db.Model(&model.ProtocolSettlement{}).Where("id = ? AND status IN ?", id, from).Update("status", to)
+	return result.RowsAffected == 1, result.Error
+}
+
 func (r *ProtocolSettlementRepository) ListPending() ([]model.ProtocolSettlement, error) {
 	var settlements []model.ProtocolSettlement
 	err := r.db.Where("status IN ('pending','confirming','stock_delivered')").Find(&settlements).Error

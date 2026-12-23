@@ -83,12 +83,7 @@ func (h *AdminHandler) SetFastMode(c *gin.Context) {
 }
 
 func (h *AdminHandler) GetExternalTrading(c *gin.Context) {
-	cfg, err := h.adminSvc.GetExternalTrading()
-	if err != nil {
-		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", err.Error())
-		return
-	}
-	middleware.ApiSuccess(c, cfg)
+	middleware.ApiSuccess(c, h.adminSvc.GetExternalTrading())
 }
 
 func (h *AdminHandler) SetExternalTrading(c *gin.Context) {
@@ -102,7 +97,7 @@ func (h *AdminHandler) SetExternalTrading(c *gin.Context) {
 	}
 	cfg, err := h.adminSvc.SetExternalTrading(req.BuyEnabled, req.SellEnabled)
 	if err != nil {
-		middleware.ApiError(c, http.StatusInternalServerError, "internal_error", err.Error())
+		middleware.ApiError(c, http.StatusNotImplemented, "not_supported", err.Error())
 		return
 	}
 	middleware.ApiSuccess(c, cfg)

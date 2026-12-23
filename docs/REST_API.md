@@ -786,10 +786,12 @@ POST /api/admin/agent-external-trading
 
 **Auth:** `X-Admin-Key`
 
+Agents trade only on the simulated exchanges. Switching either direction on is refused with `501` and the code `not_supported`; only `false` is accepted.
+
 **Request Body:**
 ```json
 {
-  "buy_enabled": true,
+  "buy_enabled": false,
   "sell_enabled": false
 }
 ```
@@ -798,7 +800,7 @@ POST /api/admin/agent-external-trading
 ```json
 {
   "data": {
-    "buy_enabled": true,
+    "buy_enabled": false,
     "sell_enabled": false
   }
 }

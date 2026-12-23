@@ -4,7 +4,6 @@ import (
 	"context"
 	"log"
 	"math/rand"
-	"net/http"
 	"strconv"
 	"time"
 
@@ -13,7 +12,6 @@ import (
 
 	"github.com/market-simulator/internal/model"
 	"github.com/market-simulator/internal/orderbook"
-	"github.com/market-simulator/internal/protocol"
 	"github.com/market-simulator/internal/repository"
 )
 
@@ -34,7 +32,6 @@ type SimulationLoop struct {
 	tickInterval     time.Duration
 	orderTTL         time.Duration // agent orders older than this are cancelled
 	rng              *rand.Rand
-	httpClient       *http.Client                 // for exchanges of banks
 	priceTicks       map[uint64][]decimal.Decimal // listingID → last N prices
 	lastSnapshotDate time.Time
 
@@ -57,7 +54,6 @@ func NewSimulationLoop(
 	tickInterval time.Duration,
 	orderTTL time.Duration,
 	rng *rand.Rand,
-	httpClient *http.Client,
 ) *SimulationLoop {
 	return &SimulationLoop{
 		engine:         engine,
@@ -73,7 +69,6 @@ func NewSimulationLoop(
 		tickInterval:   tickInterval,
 		orderTTL:       orderTTL,
 		rng:            rng,
-		httpClient:     httpClient,
 		priceTicks:     make(map[uint64][]decimal.Decimal),
 	}
 }
@@ -271,9 +266,6 @@ func (s *SimulationLoop) tick(_ context.Context) {
 	// Cleanup stale agent orders
 	s.cleanupStaleAgentOrders(s.orderTTL)
 
-	// External exchange trading
-	s.tickExternalExchanges()
-
 	// Check for daily snapshot
 	today := time.Now().UTC().Truncate(24 * time.Hour)
 	if s.lastSnapshotDate.Before(today) {
@@ -353,64 +345,5 @@ func (s *SimulationLoop) cleanupStaleAgentOrders(ttl time.Duration) {
 	}
 	if count > 0 {
 		log.Printf("cleaned up %d stale agent orders", count)
-	}
-}
-
-// tickExternalExchanges allows agents to trade on registered external bank exchanges
-// when the admin switches are enabled.
-func (s *SimulationLoop) tickExternalExchanges() {
-	buyEnabled := false
-	sellEnabled := false
-	if val, err := s.settingRepo.Get("agent_external_buy_enabled"); err == nil && val == "true" {
-		buyEnabled = true
-	}
-	if val, err := s.settingRepo.Get("agent_external_sell_enabled"); err == nil && val == "true" {
-		sellEnabled = true
-	}
-	if !buyEnabled && !sellEnabled {
-		return
-	}
-
-	var externals []model.ExternalExchange
-	s.db.Where("active = true").Find(&externals)
-	if len(externals) == 0 {
-		return
-	}
-
-	allAgents, err := s.agentRepo.ListAll()
-	if err != nil || len(allAgents) == 0 {
-		return
-	}
-
-	externalCount := len(allAgents) / 20 // ~5%
-	if externalCount < 1 {
-		externalCount = 1
-	}
-	perm := s.rng.Perm(len(allAgents))
-
-	for i := 0; i < externalCount && i < len(perm); i++ {
-		agent := allAgents[perm[i]]
-		ext := externals[s.rng.Intn(len(externals))]
-		client := protocol.NewClient(s.httpClient, ext.BaseURL, ext.ProtocolKey)
-
-		stocks, err := client.ListStocks()
-		if err != nil || len(stocks) == 0 {
-			continue
-		}
-
-		stock := stocks[s.rng.Intn(len(stocks))]
-
-		if buyEnabled && agent.AvailableCash().GreaterThan(stock.Price.Mul(decimal.NewFromInt(5))) {
-			qty := int64(1 + s.rng.Intn(5))
-			reservation, err := client.Reserve(stock.Ticker, "buy", qty)
-			if err != nil {
-				continue
-			}
-			if agent.AvailableCash().LessThan(reservation.TotalCost) {
-				_ = client.Cancel(reservation.ReservationID)
-				continue
-			}
-			log.Printf("agent %d reserved %d %s on external exchange %s", agent.ID, qty, stock.Ticker, ext.Name)
-		}
 	}
 }

@@ -240,3 +240,22 @@ func TestRequestsAreLimitedPerBankAndAddress(t *testing.T) {
 		}
 	}
 }
+
+// Agents can reserve on other exchanges but not settle there, so the switch must
+// not pretend that it works.
+func TestExternalTradingCannotBeSwitchedOn(t *testing.T) {
+	x := newExchange(t)
+	const path = "/api/admin/agent-external-trading"
+	for body, want := range map[string]int{
+		`{"buy_enabled":true}`:                       http.StatusNotImplemented,
+		`{"sell_enabled":true}`:                      http.StatusNotImplemented,
+		`{"buy_enabled":false,"sell_enabled":false}`: http.StatusOK,
+	} {
+		if got := x.status("POST", path, "X-Admin-Key", adminKey, body); got != want {
+			t.Errorf("%s: got %d, want %d", body, got, want)
+		}
+	}
+	if _, body := x.send("GET", path, "X-Admin-Key", adminKey, ""); body != `{"data":{"buy_enabled":false,"sell_enabled":false}}` {
+		t.Errorf("setting = %s", body)
+	}
+}

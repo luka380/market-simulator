@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 
@@ -108,23 +109,21 @@ type ExternalTradingConfig struct {
 	SellEnabled bool `json:"sell_enabled"`
 }
 
-func (s *AdminService) GetExternalTrading() (*ExternalTradingConfig, error) {
-	buyVal, _ := s.settingRepo.Get("agent_external_buy_enabled")
-	sellVal, _ := s.settingRepo.Get("agent_external_sell_enabled")
-	return &ExternalTradingConfig{
-		BuyEnabled:  buyVal == "true",
-		SellEnabled: sellVal == "true",
-	}, nil
+// ErrExternalTradingUnsupported explains why agents cannot be sent to exchanges
+// of banks. The simulator could reserve there, but it has no place for units
+// that are listed elsewhere, and its callback routes cannot tell who delivers.
+var ErrExternalTradingUnsupported = errors.New("agents cannot trade on external exchanges: the simulator does not support the settlement as a client")
+
+func (s *AdminService) GetExternalTrading() *ExternalTradingConfig {
+	return &ExternalTradingConfig{}
 }
 
+// SetExternalTrading accepts only what is the case anyway: both switched off.
 func (s *AdminService) SetExternalTrading(buy, sell bool) (*ExternalTradingConfig, error) {
-	if err := s.settingRepo.Set("agent_external_buy_enabled", strconv.FormatBool(buy)); err != nil {
-		return nil, err
+	if buy || sell {
+		return nil, ErrExternalTradingUnsupported
 	}
-	if err := s.settingRepo.Set("agent_external_sell_enabled", strconv.FormatBool(sell)); err != nil {
-		return nil, err
-	}
-	return &ExternalTradingConfig{BuyEnabled: buy, SellEnabled: sell}, nil
+	return s.GetExternalTrading(), nil
 }
 
 type ConservationReport struct {

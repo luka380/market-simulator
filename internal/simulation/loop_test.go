@@ -3,7 +3,6 @@ package simulation
 import (
 	"context"
 	"math/rand"
-	"net/http"
 	"testing"
 	"time"
 
@@ -48,7 +47,7 @@ func newLoop(t *testing.T) *SimulationLoop {
 	}
 	return NewSimulationLoop(engine, db, agents, listings, repository.NewExchangeRepository(db), ob,
 		repository.NewListingDailyPriceRepository(db), repository.NewSystemSettingRepository(db),
-		NewPriceWriter(nil), impls, time.Second, 5*time.Minute, r, http.DefaultClient)
+		NewPriceWriter(nil), impls, time.Second, 5*time.Minute, r)
 }
 
 func TestTicksTradeAndConserveCashAndUnits(t *testing.T) {

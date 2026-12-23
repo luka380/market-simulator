@@ -257,7 +257,7 @@ func main() {
 		}
 		tickInterval := time.Duration(cfg.SimulationTickSeconds) * time.Second
 		orderTTL := time.Duration(cfg.AgentOrderTTLSeconds) * time.Second
-		simLoop := simulation.NewSimulationLoop(engine, db, agentRepo, listingRepo, exchangeRepo, obRepo, dailyPriceRepo, settingRepo, priceWriter, agentImpls, tickInterval, orderTTL, rng, callbackClient)
+		simLoop := simulation.NewSimulationLoop(engine, db, agentRepo, listingRepo, exchangeRepo, obRepo, dailyPriceRepo, settingRepo, priceWriter, agentImpls, tickInterval, orderTTL, rng)
 		go simLoop.Start(ctx)
 		log.Println("simulation loop started")
 	}()

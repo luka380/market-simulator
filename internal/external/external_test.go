@@ -178,6 +178,19 @@ func (s *simulator) eventually(what string, holds func() bool) {
 	s.t.Fatalf("not in time: %s\ntrades: %+v\norders: %+v", what, trades, orders)
 }
 
+// whileRunning waits for something that a running simulation does by itself. Unlike eventually it
+// does not push the settlements, which would keep the simulation from its database. How long this
+// takes depends on the machine, so the limit is only there to end a simulation that has stopped.
+func (s *simulator) whileRunning(what string, holds func() bool) {
+	s.t.Helper()
+	for deadline := time.Now().Add(3 * time.Minute); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if holds() {
+			return
+		}
+	}
+	s.t.Fatalf("not in time: %s", what)
+}
+
 func (s *simulator) waitTrades(status string, count int64) {
 	s.t.Helper()
 	s.eventually(fmt.Sprintf("%d trades %s", count, status), func() bool {
@@ -585,7 +598,7 @@ func TestSimulatorsTradeWithEachOther(t *testing.T) {
 		return n
 	}
 	for _, s := range sims {
-		s.eventually("purchases and sales", func() bool { return settled(s, "buy") >= 5 && settled(s, "sell") >= 2 })
+		s.whileRunning("purchases and sales", func() bool { return settled(s, "buy") >= 5 && settled(s, "sell") >= 2 })
 	}
 	stop()
 	running.Wait()
